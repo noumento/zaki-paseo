@@ -64,7 +64,7 @@ import { sourceTarget } from "./source-target";
 import { taskRefusalLine } from "./task-labels";
 import { Button, Columns, EmptyState, ReadingColumn, SkeletonRows, Toast, useLook } from "./ui/components";
 import { RADIUS, SPACE, TEXT } from "./ui/look";
-import { ago } from "./ui/time";
+import { taskAge, wallDate } from "./ui/time";
 import { openExternal } from "./web";
 
 type Navigation = PluginScreenProps["navigation"];
@@ -415,7 +415,7 @@ export function SortView(props: {
             <View style={styles.tag}>
               <Text style={styles.meta}>{parts.tool}</Text>
             </View>
-            <Text style={styles.meta}>{ago(task.created, now)}</Text>
+            <Text style={styles.meta}>{taskAge(task, now, wallDate(now))}</Text>
             {due !== "" ? <Text style={styles.due}>{"· " + due}</Text> : null}
           </View>
           <Text style={styles.title} accessibilityRole="header">

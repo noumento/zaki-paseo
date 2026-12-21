@@ -9,14 +9,16 @@
 // refusals go to the daemon's log only, once per change of reason. BT-5b/T-0123: a connector whose latest run
 // ended with the fixed cannot-list sentence is skipped until a later run ends another way (GTH-15, SCH-11), and
 // a run that resumed from its latest note continues the catch-up (GTH-15 cap).
+// BT-6b/T-0286 (SCH-12): a catching-up source's next round follows a 10-minute pause after its last gather ended.
 import type { ScheduleHeld, ScheduleSourceState, ScheduleStateOutput } from "../../shared/schedule-rpc";
 import { scheduleStateInputSchema } from "../../shared/schedule-rpc";
+import type { RunRecord } from "../../shared/gather";
 import type { ZakiSettings } from "../../shared/settings";
 import { CONNECTORS_UNREADABLE, openAsks, sourceIdFor } from "../../shared/connectors";
 import { CANNOT_LIST_REASON } from "../../shared/gather-status";
 import { loadConnectors, readAsks, type ConnectorsStoreDeps } from "../connectors/store";
 import type { CompilePaseo, CompileRunner } from "../compile/run";
-import { cursorFileName, gatherWindow, MAX_GATHER_WINDOW_MS, readCursor, type CursorRead } from "../gather/cursor";
+import { CURSOR_OVERLAP_MS, cursorFileName, gatherWindow, MAX_GATHER_WINDOW_MS, readCursor, type CursorRead } from "../gather/cursor";
 import type { GatherPaseo, GatherRunner, GatherRunnerDeps } from "../gather/run";
 import { describe } from "../session-loop";
 import type { ZakiSettingsRead } from "../settings";
@@ -31,6 +33,8 @@ import { createPrepareStep, type PrepareStep } from "../prepare/schedule";
 export const TICK_MS = 60 * 1000;
 /** The most gathers of one source in one round (TRD Part D global parameters, SCH-9). */
 export const MAX_GATHERS_PER_ROUND = 4;
+/** SCH-12 (TRD Part P): how long a catching-up source waits after its last gather ended; fixed, not a setting. */
+export const CATCH_UP_PAUSE_MS = 10 * 60 * 1000;
 /** The log line's reason for a connector skipped while it waits for his answer (SRC-8). */
 const WAITING_SKIP = "a question about one of its tools is waiting for your answer on the Zaki screen";
 /** The log line's reason for a connector whose latest gather ended cannot-list (GTH-15, SCH-11). */
@@ -129,6 +133,32 @@ function intervalMs(settings: ZakiSettings): number {
   return settings.gatherIntervalHours * HOUR_MS;
 }
 
+/** SCH-9, SCH-10: a source is catching up while its next window cannot reach now; an unreadable cursor is not. */
+export function isCatchingUp(cursor: CursorRead, now: Date): boolean {
+  return cursor.ok && gatherWindow(cursor.cursor, now).end.getTime() < now.getTime();
+}
+
+/**
+ * SCH-7, SCH-12: when a source's next round is due, the one answer the round and schedule.state both read. A source
+ * never gathered is due now. A catching-up source whose last gather ended succeeded or capped, and moved the cursor
+ * past where its window began, is due one catch-up pause after it ended, or at its interval if that is sooner. Every
+ * other source is due one gather interval after its last gather started: a failed or timed-out gather, and one whose
+ * cursor did not move (a failed cursor write would otherwise re-read the same day every pause; SCH-9 T-0058 note).
+ */
+export function nextRoundAt(last: Pick<RunRecord, "status" | "startedAt" | "endedAt" | "window"> | null, cursor: CursorRead, settings: ZakiSettings, now: Date): Date {
+  if (last === null) return now;
+  const byInterval = Date.parse(last.startedAt) + intervalMs(settings);
+  const ended = last.status === "succeeded" || last.status === "capped" ? last.endedAt : null;
+  if (ended === null || !isCatchingUp(cursor, now) || !movedPast(cursor, last.window)) return new Date(byInterval);
+  return new Date(Math.min(Date.parse(ended) + CATCH_UP_PAUSE_MS, byInterval));
+}
+
+/** Whether the cursor is past the position the gathered window started from (its start plus the overlap). */
+function movedPast(cursor: CursorRead, window: RunRecord["window"]): boolean {
+  if (!cursor.ok || cursor.cursor === null || window === undefined) return false;
+  return cursor.cursor.getTime() > Date.parse(window.start) + CURSOR_OVERLAP_MS;
+}
+
 export function createScheduler(deps: SchedulerDeps): Scheduler {
   let paseo: SchedulerPaseo | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
@@ -158,7 +188,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       note(source, `${source} skipped: ${CANNOT_LIST_SKIP}`);
       return false;
     }
-    if (last !== null && deps.now().getTime() - Date.parse(last.startedAt) < intervalMs(settings)) return false;
+    const now = deps.now();
+    if (nextRoundAt(last, await deps.readCursor(settings, source), settings, now).getTime() > now.getTime()) return false;
     let produced = false;
     for (let count = 0; count < MAX_GATHERS_PER_ROUND; count++) {
       if (stopped) break;
@@ -425,7 +456,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       if (!latest.ok) return { ok: false, message: latest.message };
       const now = deps.now();
       const lastRunAt = latest.record?.startedAt ?? null;
-      const nextRunAt = lastRunAt === null ? now : new Date(Date.parse(lastRunAt) + intervalMs(settings));
+      const nextRunAt = nextRoundAt(latest.record, cursor, settings, now);
       const held = heldBy(connectors.waiting.includes(source), latest.record);
       sources.push({
         source,
@@ -433,7 +464,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         cursor: cursor.cursor?.toISOString() ?? null,
         lastRunAt,
         nextRunAt: nextRunAt.toISOString(),
-        catchingUp: gatherWindow(cursor.cursor, now).end.getTime() < now.getTime(),
+        catchingUp: isCatchingUp(cursor, now),
         ...(held === null ? {} : { held }),
       });
     }

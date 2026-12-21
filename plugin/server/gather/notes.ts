@@ -2,7 +2,7 @@
 // The counts come from the run folder alone: nothing the session says is counted.
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { isValidNoteFileName, RAW_NOTE_FIELDS } from "../../shared/gather";
+import { countNoteKinds, isValidNoteFileName, RAW_NOTE_FIELDS, type NoteKindCounts } from "../../shared/gather";
 
 /** A note larger than this is not read and counts as invalid. */
 export const MAX_NOTE_BYTES = 1024 * 1024;
@@ -21,6 +21,8 @@ export interface NoteCount {
   valid: number;
   invalid: number;
   notes: NoteEntry[];
+  /** The valid notes counted by kind (GTH-20), from the same read that checked each note. */
+  kinds: NoteKindCounts;
 }
 
 /** A frontmatter `key: value` line: the key, then the value after the colon and spaces or tabs (shared with redact.ts). */
@@ -76,19 +78,21 @@ export async function countRunNotes(runFolder: string): Promise<NoteCount | null
     throw error;
   }
   const notes: NoteEntry[] = [];
+  const kinds: (string | undefined)[] = [];
   for (const file of names.filter((name) => name.toLowerCase().endsWith(".md")).sort()) {
-    let reason: string | null;
+    let checked: ParsedNote;
     try {
-      reason = await checkNote(path.join(runFolder, file), file);
+      checked = await checkNote(path.join(runFolder, file), file);
     } catch (error) {
       // A note that cannot be read (locked, no permission, gone since the listing) is shown
       // invalid; it never aborts the count of the others.
-      reason = `unreadable: ${errorCode(error)}`;
+      checked = { ok: false, reason: `unreadable: ${errorCode(error)}` };
     }
-    notes.push(reason === null ? { file, valid: true } : { file, valid: false, reason });
+    if (checked.ok) kinds.push(checked.fields[RAW_NOTE_FIELDS.kind]);
+    notes.push(checked.ok ? { file, valid: true } : { file, valid: false, reason: checked.reason });
   }
   const valid = notes.filter((note) => note.valid).length;
-  return { valid, invalid: notes.length - valid, notes };
+  return { valid, invalid: notes.length - valid, notes, kinds: countNoteKinds(kinds) };
 }
 
 /** The error's system code (EACCES, EBUSY, ...), never its message, which names the path. */
@@ -97,12 +101,11 @@ export function errorCode(error: unknown): string {
   return typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code) ? code : "error";
 }
 
-/** Why a note is invalid, or null when it is valid. Never follows a link. */
-async function checkNote(fullPath: string, file: string): Promise<string | null> {
-  if (!isValidNoteFileName(file)) return "file name not allowed";
+/** A valid note's fields (read and parsed once), or why it is invalid. Never follows a link. */
+async function checkNote(fullPath: string, file: string): Promise<ParsedNote> {
+  if (!isValidNoteFileName(file)) return { ok: false, reason: "file name not allowed" };
   const stats = await lstat(fullPath);
-  if (!stats.isFile()) return "not a regular file";
-  if (stats.size > MAX_NOTE_BYTES) return "larger than 1 MiB";
-  const parsed = parseRawNote(await readFile(fullPath, "utf8"));
-  return parsed.ok ? null : parsed.reason;
+  if (!stats.isFile()) return { ok: false, reason: "not a regular file" };
+  if (stats.size > MAX_NOTE_BYTES) return { ok: false, reason: "larger than 1 MiB" };
+  return parseRawNote(await readFile(fullPath, "utf8"));
 }

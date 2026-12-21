@@ -37,7 +37,7 @@ const ago = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000).toIS
 const id = (n: number) => "t-" + n.toString(16).padStart(12, "0");
 const SEARCH = "mcp__claude_ai_Notion__notion-search";
 
-const base: { title: string; why: string | null; source: string; created: string; due: string | null } = { title: "Task", why: null, source: "Notion", created: ago(0), due: null };
+const base: { title: string; why: string | null; source: string; created: string; due: string | null; asked?: string } = { title: "Task", why: null, source: "Notion", created: ago(0), due: null };
 const todo = (n: number, extra: Partial<typeof base> = {}) => ({ kind: "todo" as const, ...base, taskId: id(n), title: "Task " + n, ...extra });
 const session = (n: number, agentId: string | null, extra: Partial<typeof base> = {}) => ({ kind: "session" as const, ...base, taskId: id(n), title: "Task " + n, agentId, ...extra });
 const askRow = { kind: "ask" as const, ask: { tool: SEARCH, server: "claude_ai_Notion", job: "gather" as const, at: ago(120), description: "Searches pages" }, connector: "Notion", tool: "notion-search" };
@@ -276,6 +276,24 @@ describe("today-labels", () => {
       { clipped: "Draft is done", whole: "Notion · just now" },
       { clipped: null, whole: "Notion · just now" },
     ]);
+  });
+
+  // BT-6b/T-0290 (UI-27): a task row's age is its asked date, judged against the server's today; with none, its age from created.
+  it("rowView shows the asked words in place of the age when the row has an asked date, and the age from created when it has none (UI-27)", () => {
+    expect([
+      rowView(todo(1, { asked: "2026-12-06", created: ago(120) }), "needs-you", NOW, "2026-12-06").meta,
+      rowView(session(2, "agent-2", { asked: "2026-12-05", source: "Gmail" }), "zaki-on-it", NOW, "2026-12-06").meta,
+      rowView(session(3, "agent-3", { asked: "2026-12-03" }), "ready-to-review", NOW, "2026-12-06").meta,
+      rowView(todo(4, { asked: "2025-11-30" }), "needs-you", NOW, "2026-12-06").meta,
+      rowView(todo(5, { created: ago(30) }), "needs-you", NOW, "2026-12-06").meta,
+      rowView(askRow, "needs-you", NOW, "2026-12-06").meta,
+    ]).toEqual(["Notion · Asked today", "Gmail · Asked yesterday", "Notion · Asked 3 Dec", "Notion · Asked 30 Nov 2025", "Notion · 30 min ago", "Notion · 2 h ago"]);
+  });
+
+  it("todayView judges the asked words against the server's today when it differs from the device's date (UI-27)", () => {
+    // The server's today is 7 Dec, so the asked words are judged against 7 Dec.
+    const answer = read({ today: "2026-12-07", needsYou: counted([todo(1, { asked: "2026-12-05", due: "2026-12-07" })]) });
+    expect(todayView(answer, NOW).sections[0].rows[0].meta).toBe("Notion · Asked 5 Dec");
   });
 
   it("doneLine takes the right plural for 0, 1 and 2 done today (UI-4, UI-18)", () => {

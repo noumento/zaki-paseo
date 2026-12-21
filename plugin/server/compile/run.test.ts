@@ -210,6 +210,7 @@ describe("a compile that succeeds (CMP-1, CMP-2, CMP-9, AGT-3, AGT-8)", () => {
       types: TYPES,
       taskTypes: [],
       env: {},
+      now: clock,
     });
     expect(create.op === "create" && expected.ok && create.options).toEqual(expected.ok && expected.request);
     const prompt = create.op === "create" ? String(create.options.prompt) : "";
@@ -269,6 +270,16 @@ describe("each compile takes the type list read at its start (ONB-1, BT-5/T-0110
     sessionWriting(h, {});
     await compiled(h);
     expect([asked, h.built.map((b) => b.types)]).toEqual([[zaki, zaki], lists]);
+  });
+
+  // BT-6b/T-0287 (CMP-11): the request's date comes from the runner's own injected clock, read by identity.
+  it("startCompile hands the request the runner's own clock, so the prompt's today comes from the injected clock", async () => {
+    // beforeEach makes the clock a fresh Date object, so only the runner's own now() can hand over this object.
+    const sentinel = clock;
+    const h = harness();
+    sessionWriting(h, {});
+    await compiled(h);
+    expect([h.built.length, h.built[0]?.now === sentinel, h.built[0]?.timeZone]).toEqual([1, true, undefined]);
   });
 
   // BT-5g/T-0211 (TTY-3): the prompt lists the task types this compile read at its start, from its own folder.
@@ -370,7 +381,8 @@ describe("each compile takes the type list read at its start (ONB-1, BT-5/T-0110
     const note = `sources/notion/${G1}/page-1.md`;
     await mkdir(at(`sources/notion/${G1}`), { recursive: true });
     await mkdir(at("tasks"));
-    await put(note, ["---", "source: notion", "source_id: p1", "link: https://notion.example.test/p/1", "author: Sam Example", "---", "", "Text.", ""].join("\n"));
+    // TSK-13 (BT-6b/T-0289): a note with no readable date starts no new task.
+    await put(note, ["---", "source: notion", "source_id: p1", "link: https://notion.example.test/p/1", "author: Sam Example", "date: 2026-12-02T09:00:00Z", "---", "", "Text.", ""].join("\n"));
     const draft = {
       title: "Send the Acme quote",
       sources: [{ note, link: "https://notion.example.test/p/1", quote: "Send the quote." }],
@@ -789,7 +801,7 @@ describe("a compile's task drafts (TSK-2, T-0088)", () => {
     await mkdir(at(`sources/notion/${G1}`), { recursive: true });
     await mkdir(at("tasks"));
     for (const n of [1, 2]) {
-      await put(NOTE(n), ["---", "source: notion", `source_id: p${n}`, `link: https://notion.example.test/p/${n}`, "author: Sam Example", "---", "", "Text.", ""].join("\n"));
+      await put(NOTE(n), ["---", "source: notion", `source_id: p${n}`, `link: https://notion.example.test/p/${n}`, "author: Sam Example", "date: 2026-12-02T09:00:00Z", "---", "", "Text.", ""].join("\n"));
     }
   });
 
@@ -898,7 +910,7 @@ describe("a compile's project proposals (PRJ-6, T-0103)", () => {
       JSON.stringify({ title: "General", slug: "general", status: "active", created: "2026-12-01T00:00:00.000Z", updated: "2026-12-01T00:00:00.000Z", workspace: null }),
     );
     for (const n of [1, 2]) {
-      await put(NOTE(n), ["---", "source: notion", `source_id: p${n}`, `link: ${LINK(n)}`, "author: Sam Example", "---", "", "Text.", ""].join("\n"));
+      await put(NOTE(n), ["---", "source: notion", `source_id: p${n}`, `link: ${LINK(n)}`, "author: Sam Example", "date: 2026-12-02T09:00:00Z", "---", "", "Text.", ""].join("\n"));
     }
   });
 

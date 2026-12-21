@@ -44,10 +44,11 @@ let counter: number;
 
 const at = (rel: string) => path.join(zaki, ...rel.split("/"));
 
-function rawNote(author: string | null): string {
+function rawNote(author: string | null, date: string | null = "2026-12-01T08:00:00Z"): string {
   const lines = ["---", "source: gmail", "source_id: m1", "link: https://mail.example.test/m/1"];
   if (author !== null) lines.push(`author: ${author}`);
-  lines.push("date: 2026-12-01T08:00:00Z", `run_id: ${G1}`, "---", "", "Quoted text.", "");
+  if (date !== null) lines.push(`date: ${date}`);
+  lines.push(`run_id: ${G1}`, "---", "", "Quoted text.", "");
   return lines.join("\n");
 }
 
@@ -74,6 +75,8 @@ const identityLock: IngestDeps["lock"] = (fn) => fn();
 const deps = (over: Partial<IngestDeps> = {}): IngestDeps => ({
   lock: identityLock,
   now: () => NOW,
+  // TSK-14: the asked date is a local date; every test names its zone, so none depends on the machine's.
+  timeZone: "UTC",
   // t-000000000001, t-000000000002, ...
   randomBytes: (count) => Uint8Array.from({ length: count }, (_, i) => (i === count - 1 ? ++counter : 0)),
   ...over,
@@ -136,6 +139,7 @@ describe("valid drafts become task files in triage (TSK-2)", () => {
           proposed_project: null,
           brief: "Sam asked.\nHe waits.",
           nextStep: "Next 1.",
+          asked: "2026-12-01",
         },
       ],
     ]);
@@ -788,11 +792,11 @@ describe("TTY-3: a draft's task type is kept only when its page is active", () =
   }
   const typeOf = async (title: string) => (await tasksOnDisk()).find((t) => t.title === title)?.task_type;
 
-  it("ingestDrafts keeps an active task type's slug on the new task, written as the last frontmatter key", async () => {
+  it("ingestDrafts keeps an active task type's slug on the new task, written after proposed_project and before the asked date (TSK-14)", async () => {
     const slug = await page("Lease paperwork");
     const counts = await ingest([draft(1, { task_type: slug })]);
     const text = await fileOf("t-000000000001");
-    expect([slug, counts, await typeOf("Action 1"), text.includes('\nproposed_project: null\ntask_type: "lease-paperwork"\n---\n')]).toEqual([
+    expect([slug, counts, await typeOf("Action 1"), text.includes('\nproposed_project: null\ntask_type: "lease-paperwork"\nasked: "2026-12-01"\n---\n')]).toEqual([
       "lease-paperwork",
       { created: 1, merged: 0, dropped: 0, taskTypes: { kept: 1, dropped: 0 } },
       "lease-paperwork",
@@ -931,5 +935,239 @@ describe("TTY-3: readActiveTaskTypes is the one list of active task types", () =
     await mkdir(at("know-how"), { recursive: true });
     await writeFile(at("know-how/task-types"), "x\n");
     expect([await readActiveTaskTypes(zaki), await readActiveTaskTypes(zaki, () => Promise.reject(new Error("x")))]).toEqual([null, null]);
+  });
+});
+
+// BT-6b/T-0288 (TSK-14): a task keeps the date its request was made: the earliest local date among its source notes'
+// own date fields, read by the plugin, never from the draft. The notes' dates differ from each other and from NOW.
+describe("TSK-14: the asked date comes from the source notes", () => {
+  const dated = (n: number, date: string | null) => writeFile(at(note(n)), rawNote("Sam Example", date));
+  const onlyTask = async () => (await tasksOnDisk())[0];
+
+  it("ingestDrafts records the earliest of three notes' dates, whichever place that source holds", async () => {
+    await Promise.all([dated(1, "2026-12-03T10:00:00Z"), dated(2, "2026-11-28T10:00:00Z"), dated(3, "2026-12-01T10:00:00Z")]);
+    await ingest([draft(1, { sources: [src(1), src(2), src(3)] })]);
+    expect((await onlyTask()).asked).toBe("2026-11-28");
+  });
+
+  it("ingestDrafts takes the local date of a note's time in the zone it is given", async () => {
+    await dated(1, "2026-12-03T23:30:00Z");
+    await ingest([draft(1)], { timeZone: "Pacific/Auckland" });
+    await dated(2, "2026-12-03T23:30:00Z");
+    await ingest([draft(2)], { timeZone: "UTC" });
+    expect((await tasksOnDisk()).map((t) => [t.title, t.asked]).sort()).toEqual([
+      ["Action 1", "2026-12-04"],
+      ["Action 2", "2026-12-03"],
+    ]);
+  });
+
+  it("ingestDrafts skips a note with no date and a note whose date cannot be read, and takes the readable one", async () => {
+    await Promise.all([dated(1, null), dated(2, "yesterday"), dated(3, "2026-12-02T10:00:00Z")]);
+    await ingest([draft(1, { sources: [src(1), src(2), src(3)] })]);
+    expect((await onlyTask()).asked).toBe("2026-12-02");
+  });
+
+  // BT-6b/T-0289 (TSK-13): a new draft none of whose notes' dates can be read is outside the suggestion window, so it
+  // writes no task at all; a task with no asked date stays reachable only by a merge ("a merge" below).
+  it("ingestDrafts drops a new draft when no source note's date can be read, and writes no task", async () => {
+    await Promise.all([dated(1, null), dated(2, "3 Dec")]);
+    const counts = await ingest([draft(1, { sources: [src(1), src(2)] })]);
+    expect([counts, await readdir(at("tasks"))]).toEqual([{ created: 0, merged: 0, dropped: 1 }, []]);
+  });
+
+  it("ingestDrafts drops a draft that names its own asked date, and keeps the other draft", async () => {
+    const counts = await ingest([draft(1, { asked: "2020-01-01" }), draft(2)]);
+    expect([counts, (await tasksOnDisk()).map((t) => [t.title, t.asked])]).toEqual([{ created: 1, merged: 0, dropped: 1 }, [["Action 2", "2026-12-01"]]]);
+  });
+
+  it("ingestDrafts drops a draft whose source names its own date, and keeps the other draft", async () => {
+    const counts = await ingest([draft(1, { sources: [{ ...src(1), date: "2020-01-01" }] }), draft(2)]);
+    expect([counts, await titles()]).toEqual([{ created: 1, merged: 0, dropped: 1 }, ["Action 2"]]);
+  });
+
+  describe("a merge", () => {
+    const ASKED = "2026-11-30";
+
+    it("keeps the asked date when the added source's note is later", async () => {
+      await seed(existing("t-00000000000a", "todo", [1], { asked: ASKED }));
+      await dated(2, "2026-12-03T10:00:00Z");
+      const counts = await ingest([{ task_id: "t-00000000000a", sources: [src(2)] }]);
+      const task = await onlyTask();
+      expect([counts, task.sources.length, task.asked]).toEqual([{ created: 0, merged: 1, dropped: 0 }, 2, ASKED]);
+    });
+
+    it("moves the asked date earlier when the added source's note is earlier", async () => {
+      await seed(existing("t-00000000000a", "todo", [1], { asked: ASKED }));
+      await dated(2, "2026-11-20T10:00:00Z");
+      await ingest([{ task_id: "t-00000000000a", sources: [src(2)] }]);
+      expect((await onlyTask()).asked).toBe("2026-11-20");
+    });
+
+    it("moves the asked date earlier on a merge found by a shared source, as by a named task", async () => {
+      await seed(existing("t-00000000000a", "triage", [1], { asked: ASKED }));
+      await dated(2, "2026-11-20T10:00:00Z");
+      const counts = await ingest([draft(1, { sources: [src(1), src(2)] })]);
+      expect([counts, (await onlyTask()).asked]).toEqual([{ created: 0, merged: 1, dropped: 0 }, "2026-11-20"]);
+    });
+
+    it("counts only the added sources the cap of 10 keeps", async () => {
+      await seed(existing("t-00000000000a", "todo", [1, 2, 3, 4, 5, 6, 7, 8, 9], { asked: ASKED }));
+      await Promise.all([dated(10, "2026-12-03T10:00:00Z"), dated(11, "2026-11-01T10:00:00Z")]);
+      await ingest([{ task_id: "t-00000000000a", sources: [src(10), src(11)] }]);
+      const task = await onlyTask();
+      expect([task.sources.map((s) => s.note).includes(note(11)), task.sources.length, task.asked]).toEqual([false, 10, ASKED]);
+    });
+
+    it("keeps the asked date when the added source's date cannot be read", async () => {
+      await seed(existing("t-00000000000a", "todo", [1], { asked: ASKED }));
+      await dated(2, "not a date");
+      await ingest([{ task_id: "t-00000000000a", sources: [src(2)] }]);
+      const task = await onlyTask();
+      expect([task.sources.length, task.asked]).toEqual([2, ASKED]);
+    });
+
+    it("leaves a task with no asked date without one, even when the added source is dated", async () => {
+      await seed(existing("t-00000000000a", "todo", [1]));
+      await dated(2, "2026-11-20T10:00:00Z");
+      const counts = await ingest([{ task_id: "t-00000000000a", sources: [src(2)] }]);
+      const task = await onlyTask();
+      expect([counts, task.sources.length, "asked" in task]).toEqual([{ created: 0, merged: 1, dropped: 0 }, 2, false]);
+    });
+  });
+});
+
+// BT-6b/T-0289 (TSK-13, US-TSK-6): a new draft is kept only when one of its source notes is dated within the suggestion
+// window, today and the 6 days before it in the user's local time, read from each note's own date field. With NOW
+// 2026-12-04T12:00Z in UTC the window runs from 2026-11-28. A draft that adds to an existing task is exempt.
+describe("TSK-13: new suggestions come only from recent notes", () => {
+  const dated = (n: number, date: string | null) => writeFile(at(note(n)), rawNote("Sam Example", date));
+  const onDisk = async () => (await tasksOnDisk()).map((t) => t.title).sort();
+
+  it("ingestDrafts drops a new draft whose only note is dated 8 days ago, and counts it dropped", async () => {
+    await dated(1, "2026-11-26T10:00:00Z");
+    const counts = await ingest([draft(1)]);
+    expect([counts, await onDisk()]).toEqual([{ created: 0, merged: 0, dropped: 1 }, []]);
+  });
+
+  it("ingestDrafts keeps a new draft whose only note is dated 6 days ago", async () => {
+    await dated(1, "2026-11-30T10:00:00Z");
+    const counts = await ingest([draft(1)]);
+    expect([counts, await onDisk()]).toEqual([{ created: 1, merged: 0, dropped: 0 }, ["Action 1"]]);
+  });
+
+  it("ingestDrafts keeps a new draft whose only note is dated on the window's first day, today less 6", async () => {
+    await dated(1, "2026-11-28T00:00:00Z");
+    const counts = await ingest([draft(1)]);
+    expect([counts, await onDisk()]).toEqual([{ created: 1, merged: 0, dropped: 0 }, ["Action 1"]]);
+  });
+
+  it("ingestDrafts drops a new draft whose only note is dated the day before the window's first day", async () => {
+    await dated(1, "2026-11-27T23:59:59Z");
+    const counts = await ingest([draft(1)]);
+    expect([counts, await onDisk()]).toEqual([{ created: 0, merged: 0, dropped: 1 }, []]);
+  });
+
+  it("ingestDrafts keeps a new draft with an old note first and a recent note second", async () => {
+    await Promise.all([dated(1, "2026-11-20T10:00:00Z"), dated(2, "2026-12-03T10:00:00Z")]);
+    const counts = await ingest([draft(1, { sources: [src(1), src(2)] })]);
+    expect([counts, await onDisk()]).toEqual([{ created: 1, merged: 0, dropped: 0 }, ["Action 1"]]);
+  });
+
+  it("ingestDrafts keeps a new draft with a recent note first and an old note second", async () => {
+    await Promise.all([dated(1, "2026-12-03T10:00:00Z"), dated(2, "2026-11-20T10:00:00Z")]);
+    const counts = await ingest([draft(1, { sources: [src(1), src(2)] })]);
+    expect([counts, await onDisk()]).toEqual([{ created: 1, merged: 0, dropped: 0 }, ["Action 1"]]);
+  });
+
+  it("ingestDrafts drops a new draft whose only note has no date line", async () => {
+    await dated(1, null);
+    const counts = await ingest([draft(1)]);
+    expect([counts, await onDisk()]).toEqual([{ created: 0, merged: 0, dropped: 1 }, []]);
+  });
+
+  it("ingestDrafts drops a new draft whose only note's date cannot be read", async () => {
+    await dated(1, "yesterday");
+    const counts = await ingest([draft(1)]);
+    expect([counts, await onDisk()]).toEqual([{ created: 0, merged: 0, dropped: 1 }, []]);
+  });
+
+  it("ingestDrafts drops an old draft and keeps a recent one from the same compile", async () => {
+    await Promise.all([dated(1, "2026-11-01T10:00:00Z"), dated(2, "2026-12-02T10:00:00Z")]);
+    const counts = await ingest([draft(1), draft(2)]);
+    expect([counts, await onDisk()]).toEqual([{ created: 1, merged: 0, dropped: 1 }, ["Action 2"]]);
+  });
+
+  // A date written without a zone can read as tomorrow while minutes old, so the window ends on today + 1 day; a sender
+  // sets a message's date, so a later date is outside (the orchestrator's ruling Q1, revising P2).
+  it("ingestDrafts keeps a new draft whose only note is dated the day after today", async () => {
+    await dated(1, "2026-12-05");
+    const counts = await ingest([draft(1)]);
+    expect([counts, await onDisk()]).toEqual([{ created: 1, merged: 0, dropped: 0 }, ["Action 1"]]);
+  });
+
+  it("ingestDrafts drops a new draft whose only note is dated two days after today", async () => {
+    await dated(1, "2026-12-06");
+    const counts = await ingest([draft(1)]);
+    expect([counts, await onDisk()]).toEqual([{ created: 0, merged: 0, dropped: 1 }, []]);
+  });
+
+  it("ingestDrafts drops a new draft with one note dated 30 days ahead and one 2 weeks old", async () => {
+    await Promise.all([dated(1, "2027-01-03T10:00:00Z"), dated(2, "2026-11-20T10:00:00Z")]);
+    const counts = await ingest([draft(1, { sources: [src(1), src(2)] })]);
+    expect([counts, await onDisk()]).toEqual([{ created: 0, merged: 0, dropped: 1 }, []]);
+  });
+
+  it("ingestDrafts merges a draft naming an open task whatever its note's date", async () => {
+    await seed(existing("t-00000000000a", "todo", [1]));
+    await dated(2, "2026-11-01T10:00:00Z");
+    const counts = await ingest([{ task_id: "t-00000000000a", sources: [src(2)] }]);
+    expect([counts, (await tasksOnDisk())[0].sources.length]).toEqual([{ created: 0, merged: 1, dropped: 0 }, 2]);
+  });
+
+  it("ingestDrafts merges a new draft sharing a source with an open task whatever its notes' dates", async () => {
+    await seed(existing("t-00000000000a", "triage", [1]));
+    await Promise.all([dated(1, "2026-11-01T10:00:00Z"), dated(2, "2026-11-01T10:00:00Z")]);
+    const counts = await ingest([draft(2, { sources: [src(1), src(2)] })]);
+    expect([counts, (await tasksOnDisk()).map((t) => [t.id, t.sources.length])]).toEqual([{ created: 0, merged: 1, dropped: 0 }, [["t-00000000000a", 2]]]);
+  });
+
+  describe("today is the user's local date", () => {
+    // 23:30 UTC on 4 Dec is already 5 Dec in Auckland, so there the window starts on 29 Nov, not 28 Nov.
+    const LATE = new Date("2026-12-04T23:30:00.000Z");
+
+    it("ingestDrafts drops a note dated 28 Nov where the local date is already 5 Dec", async () => {
+      await dated(1, "2026-11-28");
+      const counts = await ingest([draft(1)], { now: () => LATE, timeZone: "Pacific/Auckland" });
+      expect([counts, await onDisk()]).toEqual([{ created: 0, merged: 0, dropped: 1 }, []]);
+    });
+
+    it("ingestDrafts keeps the same note at the same instant where the local date is still 4 Dec", async () => {
+      await dated(1, "2026-11-28");
+      const counts = await ingest([draft(1)], { now: () => LATE, timeZone: "UTC" });
+      expect([counts, await onDisk()]).toEqual([{ created: 1, merged: 0, dropped: 0 }, ["Action 1"]]);
+    });
+  });
+
+  describe("a clock or zone that gives no date drops every new draft (fail closed)", () => {
+    // Intl writes a year below 1000 unpadded ("999-06-01"), so today has no YYYY-MM-DD form while the ISO time stays writable.
+    const YEAR_999 = () => new Date("0999-06-01T12:00:00.000Z");
+    it("ingestDrafts drops a new draft when today has no YYYY-MM-DD form", async () => {
+      await dated(1, "2026-12-01");
+      const counts = await ingest([draft(1)], { now: () => YEAR_999() });
+      expect([counts, await onDisk()]).toEqual([{ created: 0, merged: 0, dropped: 1 }, []]);
+    });
+
+    it("ingestDrafts drops a new draft and does not throw when the time zone is unknown", async () => {
+      await dated(1, "2026-12-01");
+      const counts = await ingest([draft(1)], { timeZone: "Not/AZone" });
+      expect([counts, await onDisk()]).toEqual([{ created: 0, merged: 0, dropped: 1 }, []]);
+    });
+
+    it("ingestDrafts still merges a draft naming an open task when today has no YYYY-MM-DD form", async () => {
+      await seed(existing("t-00000000000a", "todo", [1]));
+      await dated(2, "2026-12-01");
+      const counts = await ingest([{ task_id: "t-00000000000a", sources: [src(2)] }], { now: () => YEAR_999() });
+      expect(counts).toEqual({ created: 0, merged: 1, dropped: 0 });
+    });
   });
 });

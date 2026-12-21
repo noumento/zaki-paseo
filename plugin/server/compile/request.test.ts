@@ -17,6 +17,8 @@ const RUN = "20261202T100000Z-0a0b0c0d";
 const GATHER_A = "20261201T080000Z-00000001";
 const GATHER_B = "20261201T110000Z-00000002";
 const TYPES = DEFAULT_TYPES.map((t) => t.id);
+// BT-6b/T-0287 (CMP-11): noon UTC, so the date is the same in UTC and in the zones the date tests below name.
+const NOW = new Date("2026-12-21T12:00:00.000Z");
 // Not the default compile model, so a request that took the gather model or the default fails.
 const SETTINGS = zakiSettingsSchema.parse({ models: { gather: "claude/claude-haiku-5-5", compile: "claude/claude-opus-5-5" } });
 
@@ -44,6 +46,8 @@ function input(over: Partial<CompileRequestInput> = {}): CompileRequestInput {
     types: TYPES,
     taskTypes: [],
     env: {},
+    now: NOW,
+    timeZone: "UTC",
     ...over,
   };
 }
@@ -72,6 +76,8 @@ describe("buildCompileRequest (CMP-1, AGT-1, AGT-3, AGT-8)", () => {
           "result_file: " + path.join(ZAKI, "compile-runs", RUN, "result.json"),
           DEFAULT_TYPES_LINE,
           PAGE_TYPES_SENTENCE,
+          "today: 2026-12-21",
+          "suggestion_window: 2026-12-15 to 2026-12-21, the last 7 days",
           "task_types: none",
         ].join("\n"),
         config: { provider: "claude/claude-opus-5-5", modeId: "default", systemPrompt: EXPECTED_SYSTEM_PROMPT },
@@ -189,7 +195,7 @@ describe("buildCompileRequest lists the active task types (TTY-3)", () => {
 
   it("buildCompileRequest writes task_types: none as the prompt's last line when there are no active task types", () => {
     const lines = promptLines(buildCompileRequest(input()));
-    expect([lines.length, lines.at(-1)]).toEqual([8, "task_types: none"]);
+    expect([lines.length, lines.at(-1)]).toEqual([10, "task_types: none"]);
   });
 
   it("buildCompileRequest lists each task type's slug and name as one line of JSON, by slug", () => {
@@ -252,5 +258,57 @@ describe("buildCompileRequest lists the active task types (TTY-3)", () => {
     const many = Array.from({ length: 51 }, (_, i) => ({ slug: `type-${String(i).padStart(2, "0")}`, name: `Type ${i}` })).reverse();
     const listed = JSON.parse((lastLine(many) ?? "").slice("task_types: ".length)) as { slug: string }[];
     expect([listed.length, listed[0].slug, listed.at(-1)?.slug]).toEqual([50, "type-00", "type-49"]);
+  });
+});
+
+// BT-6b/T-0287 (CMP-11, TSK-13): the prompt carries today's date in his local time and the suggestion window. The
+// instants sit near midnight UTC, where the local date and the UTC date differ; every zone is named, never the
+// test machine's own.
+describe("buildCompileRequest tells the session today's date and the suggestion window (CMP-11)", () => {
+  const dateLines = (over: Partial<CompileRequestInput>) => promptLines(buildCompileRequest(input(over))).slice(7, 9);
+
+  it("buildCompileRequest writes today and the window after the page types sentence and before task_types", () => {
+    const lines = promptLines(buildCompileRequest(input()));
+    expect([lines[6], lines[7], lines[8], lines[9]]).toEqual([
+      PAGE_TYPES_SENTENCE,
+      "today: 2026-12-21",
+      "suggestion_window: 2026-12-15 to 2026-12-21, the last 7 days",
+      "task_types: none",
+    ]);
+  });
+
+  it("buildCompileRequest dates today by the local date, a day ahead of UTC, when the zone is east of UTC before UTC midnight", () => {
+    expect(dateLines({ now: new Date("2026-12-20T23:30:00.000Z"), timeZone: "Asia/Dubai" })).toEqual([
+      "today: 2026-12-21",
+      "suggestion_window: 2026-12-15 to 2026-12-21, the last 7 days",
+    ]);
+  });
+
+  it("buildCompileRequest dates the same instant by the UTC date when the zone is UTC (the control for the zone above)", () => {
+    expect(dateLines({ now: new Date("2026-12-20T23:30:00.000Z"), timeZone: "UTC" })).toEqual([
+      "today: 2026-12-20",
+      "suggestion_window: 2026-12-14 to 2026-12-20, the last 7 days",
+    ]);
+  });
+
+  it("buildCompileRequest dates today by the local date, a day behind UTC, when the zone is west of UTC after UTC midnight", () => {
+    expect(dateLines({ now: new Date("2026-12-21T03:00:00.000Z"), timeZone: "America/Los_Angeles" })).toEqual([
+      "today: 2026-12-20",
+      "suggestion_window: 2026-12-14 to 2026-12-20, the last 7 days",
+    ]);
+  });
+
+  it("buildCompileRequest counts the window back across the year when today is early January", () => {
+    expect(dateLines({ now: new Date("2027-01-03T12:00:00.000Z") })).toEqual([
+      "today: 2027-01-03",
+      "suggestion_window: 2026-12-28 to 2027-01-03, the last 7 days",
+    ]);
+  });
+
+  it.each([
+    ["an invalid date", { now: new Date(Number.NaN) }],
+    ["a time zone that does not exist", { timeZone: "Not/A_Zone" }],
+  ])("buildCompileRequest refuses when given %s (fails closed)", (_name, over) => {
+    expect(buildCompileRequest(input(over))).toEqual(refused("The date is not valid."));
   });
 });

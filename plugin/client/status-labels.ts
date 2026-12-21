@@ -10,7 +10,7 @@ import { ASKS_UNREADABLE, connectorLabel, CONNECTORS_UNREADABLE, parseFullToolNa
 import type { BrainHealthOutput, BrainPageReadOutput, BrainPagesListOutput, BrainTypesListOutput } from "../shared/brain-rpc";
 import type { LatestCompileOutput } from "../shared/compile-rpc";
 import { ALREADY_LEARNING, LEARNING_OFF, NOTHING_TO_LEARN, type LatestLearningOutput, type StartLearningOutput } from "../shared/learning-rpc";
-import { skippedPagesOf } from "../shared/gather";
+import { OTHER_KIND, skippedPagesOf, type RunRecord } from "../shared/gather";
 import { lookFailureLine, readFailureLine, UNREACHABLE_LINE } from "./failure-lines";
 import type { ScheduleSourceState, ScheduleStateOutput } from "../shared/schedule-rpc";
 import { MODEL_CHOICES } from "../shared/settings";
@@ -384,6 +384,18 @@ export function stateLine(input: StatusInput, now: Date, offset: Offset): StateL
 
 // ---- His tools as rows (UI-20, SRC-3, SRC-9, GTH-10, GTH-12, GTH-14, SCH-4) ----
 
+/**
+ * UI-28: " (Teams message 22, email 16, other 2)" after an item count: the kinds the record kept, largest first,
+ * then other. Empty when the record has no counts or kept no kind, so the line reads as it did before counts.
+ */
+export function kindsPart(record: Pick<RunRecord, "kindCounts">): string {
+  const counts = record.kindCounts;
+  if (counts === undefined || counts.kinds.length === 0) return "";
+  const parts = counts.kinds.map((entry) => entry.kind + " " + entry.count);
+  if (counts.other > 0) parts.push(OTHER_KIND + " " + counts.other);
+  return " (" + parts.join(", ") + ")";
+}
+
 /** UI-12, GTH-10: a tool's last read and how many items it brought (first run's tool line). */
 export function lastReadLine(latest: LatestRun | undefined, now: Date): string {
   if (latest === undefined) return "Checking when it was last read...";
@@ -395,7 +407,7 @@ export function lastReadLine(latest: LatestRun | undefined, now: Date): string {
   const when = ago(record.endedAt, now);
   if (record.status === "failed") return "The last read failed " + when + ".";
   if (record.status === "timed_out") return "The last read took too long and stopped " + when + ".";
-  return "Last read " + when + ": " + (record.notesValid === 0 ? "no new items" : plural(record.notesValid, "item")) + ".";
+  return "Last read " + when + ": " + (record.notesValid === 0 ? "no new items" : plural(record.notesValid, "item") + kindsPart(record)) + ".";
 }
 
 /** SCH-10, SCH-4: a tool's place in the schedule, on his clock. */
@@ -467,7 +479,8 @@ function readLines(panel: Panel, input: StatusInput, waiting: boolean, now: Date
     ...(record.status === "capped" ? [cappedSentence(panel.name, record.cappedDates ?? [], now, offset) + "."] : []),
     ...skippedPagesLines(panel.name, skippedPagesOf(record)),
   ];
-  return out("Read " + ago(ended, now, offset) + " · " + items(record.notesValid), ["Read " + momentAfterVerb(ended, now, offset) + ": " + items(record.notesValid) + unusable + "."], extra);
+  const counted = items(record.notesValid) + kindsPart(record);
+  return out("Read " + ago(ended, now, offset) + " · " + counted, ["Read " + momentAfterVerb(ended, now, offset) + ": " + counted + unusable + "."], extra);
 }
 
 /**

@@ -236,6 +236,7 @@ describe("finishRun", () => {
       model: "haiku",
       usage: USAGE,
       secretsRemoved: 0,
+      kindCounts: { kinds: [], other: 2 },
     };
     expect([record, await readJson(recordPath(RUN))]).toEqual([expected, expected]);
   });
@@ -246,6 +247,21 @@ describe("finishRun", () => {
     const claim = { runId: RUN, status: "succeeded", failureReason: null, usage: null, notesValid: 50 };
     const record = await finish(deps, claim as Parameters<typeof finishRun>[1]);
     expect(record.notesValid).toBe(2);
+  });
+
+  it("records the notes' kind counts on the run record when the notes carry kinds (GTH-20)", async () => {
+    await startAndEnd();
+    const kinded = (kind: string) => NOTE.replace("source_id: msg-1\n", `source_id: msg-1\nkind: ${kind}\n`);
+    await writeNotes(RUN, { "a.md": kinded("email"), "b.md": kinded("Teams message"), "c.md": kinded("email"), "d.md": NOTE });
+    const record = await finish(deps, { runId: RUN, status: "succeeded", failureReason: null, usage: null });
+    const counts = { kinds: [{ kind: "email", count: 2 }, { kind: "Teams message", count: 1 }], other: 1 };
+    expect([record.kindCounts, (await readJson(recordPath(RUN))).kindCounts, record.notesValid]).toEqual([counts, counts, 4]);
+  });
+
+  it("records no kind counts when the run folder is missing (GTH-20)", async () => {
+    await startAndEnd();
+    const record = await finish(deps, { runId: RUN, status: "succeeded", failureReason: null, usage: null });
+    expect([record.status, record.failureReason, "kindCounts" in record]).toEqual(["failed", "run folder missing", false]);
   });
 
   it("drops a usage key Paseo may add later when the usage carries one", async () => {
@@ -1173,6 +1189,7 @@ describe("finishRun for a capped run (GTH-12, GTH-8)", () => {
       model: "haiku",
       usage: null,
       secretsRemoved: 0,
+      kindCounts: { kinds: [], other: 2 },
       cappedDates: DATES,
     };
     expect([record, await readJson(recordPath(RUN)), (await readdir(runFolderFor(zaki, "gmail", RUN))).sort()]).toEqual([

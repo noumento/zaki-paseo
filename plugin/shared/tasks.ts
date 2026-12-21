@@ -173,6 +173,12 @@ export const taskSchema = z.strictObject({
    * written by Start and never cleared or overwritten, so a task he started is never prepared, even back in To do.
    */
   started: z.iso.datetime().optional(),
+  /**
+   * TSK-14 (BT-6b/T-0288): the asked date, the user's local date (YYYY-MM-DD) of the earliest source note's own date,
+   * read by the plugin at ingest, never from a draft. Absent on a task written before TSK-14 or whose notes' dates
+   * could not be read.
+   */
+  asked: z.iso.date().optional(),
   brief: sectionText(0, TASK_CAPS.brief),
   nextStep: sectionText(1, TASK_CAPS.nextStep),
 });
@@ -197,6 +203,7 @@ export const TASK_FRONTMATTER_KEYS = [
   "kept",
   "drafts",
   "started",
+  "asked",
 ] as const;
 
 /** PRJ-4: the keys a task file written before BT-4 lacks; each reads as null when absent. Every other key is required but the optional ones. */
@@ -204,9 +211,9 @@ export const TASK_KEYS_ADDED_BY_BT4 = ["project", "proposed_project"] as const;
 
 /**
  * The keys written only when they have a value: task_type (TTY-3; absent, the task is untagged), kept and drafts (TRU-4,
- * BT-5i/T-0262), started (TRU-4, BT-5i/T-0269). Every other key is written always.
+ * BT-5i/T-0262), started (TRU-4, BT-5i/T-0269), asked (TSK-14, BT-6b/T-0288). Every other key is written always.
  */
-export const OPTIONAL_TASK_KEYS: readonly string[] = ["task_type", "kept", "drafts", "started"];
+export const OPTIONAL_TASK_KEYS: readonly string[] = ["task_type", "kept", "drafts", "started", "asked"];
 
 /** TTY-3: the slug a task is tagged with, or null when it has none (a task file from before BT-5g included). */
 export function taskTypeOf(task: Pick<Task, "task_type">): string | null {

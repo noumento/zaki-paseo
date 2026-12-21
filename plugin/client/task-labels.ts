@@ -13,7 +13,7 @@ import { quoteAttribution, sourceParts } from "./sort-session";
 import { openableLink, type SourceTarget, sourceTarget } from "./source-target";
 import type { ChipId, DueGroup, MenuItem, PreviewAction, RowState } from "./tasks-list";
 import { plural } from "./ui/plural";
-import { deviceOffset, type Offset } from "./ui/time";
+import { askedWords, deviceOffset, type Offset, wallDate } from "./ui/time";
 
 export { openableLink };
 
@@ -325,7 +325,9 @@ export function previewModel(
   offset: Offset = deviceOffset,
 ): PreviewModel {
   const view = previewView(task);
-  const meta = [state === null ? null : STATE_WORDS[state], dueWords(task.due, now, offset), projectWords(task, projects, proposals)];
+  // UI-27 (BT-6b/T-0290): the asked words after the state, only when the task has an asked date; the preview shows no age otherwise.
+  const asked = task.asked === undefined ? null : askedWords(task.asked, wallDate(now, offset));
+  const meta = [state === null ? null : STATE_WORDS[state], asked, dueWords(task.due, now, offset), projectWords(task, projects, proposals)];
   return {
     meta: meta.filter((part): part is string => part !== null).join(" · "),
     title: view.title,

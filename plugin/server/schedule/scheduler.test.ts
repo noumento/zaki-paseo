@@ -23,6 +23,7 @@ import type { PrepareStepResult } from "../prepare/schedule";
 import type { PrepareInput, PrepareOutcome } from "../prepare/run";
 import {
   createScheduler,
+  CATCH_UP_PAUSE_MS,
   createSchedulerDeps,
   MAX_GATHERS_PER_ROUND,
   readScheduledConnectors,
@@ -34,7 +35,8 @@ import {
 
 type SourceId = string;
 
-const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const T0 = new Date("2026-12-02T12:00:00.000Z");
 const RUNAWAY_LIMIT = 20;
@@ -52,6 +54,8 @@ interface Ending {
 }
 
 interface FakeWorld {
+  /** The most gathers the fake starts in one test (RUNAWAY_LIMIT unless a test reads a whole first month). */
+  runawayLimit: number;
   settings: ZakiSettings;
   /** The store's answer: the switched-on source ids and those with an open ask, or a refusal. */
   connectors: ScheduledConnectors;
@@ -104,7 +108,7 @@ function makeDeps(): SchedulerDeps {
   const gather: SchedulerDeps["gather"] = {
     async startGather(input: unknown): Promise<StartGatherOutput> {
       const { source } = input as { source: SourceId };
-      if (world.starts.length >= RUNAWAY_LIMIT) throw new Error("runaway: more than " + RUNAWAY_LIMIT + " gathers started");
+      if (world.starts.length >= world.runawayLimit) throw new Error("runaway: more than " + world.runawayLimit + " gathers started");
       if (world.busy.has(source)) return { ok: true, runId: latest(source)!.runId, alreadyRunning: true };
       if (world.startRefusal !== null) return { ok: false, message: world.startRefusal };
       const now = new Date();
@@ -180,6 +184,7 @@ beforeEach(() => {
   vi.setSystemTime(T0);
   counter = 0;
   world = {
+    runawayLimit: RUNAWAY_LIMIT,
     settings: zakiSettingsSchema.parse({ folder: "/synthetic/Zaki", gatherIntervalHours: 3, sources: ["notion"] }),
     connectors: { ok: true, sources: ["notion"], waiting: [] },
     // A cursor at now: the source is up to date, so each round is one gather.
@@ -379,10 +384,11 @@ describe("the scheduler's catch-up (SCH-9)", () => {
     expect([world.starts.length, world.starts[0]?.window.start]).toEqual([4, new Date(T0.getTime() + TICK_MS - 30 * DAY).toISOString()]);
   });
 
-  it("the next round continues the catch-up only once the interval has passed", async () => {
+  // BT-6b/T-0286 (SCH-12): was "only once the interval has passed" (4 gathers at 3 hours, 8 a tick later).
+  it("the next round continues the catch-up one catch-up pause after the last gather ended", async () => {
     world.cursors.set("notion", new Date(T0.getTime() - 30 * DAY));
     scheduler.hold(PASEO);
-    await advance(3 * HOUR);
+    await advance(10 * TICK_MS);
     const firstRound = world.starts.length;
     await advance(TICK_MS);
     expect([firstRound, world.starts.length]).toEqual([4, 8]);
@@ -475,6 +481,161 @@ describe("the scheduler's catch-up (SCH-9)", () => {
     gate.release();
     await scheduler.idle();
     expect([world.starts.length, world.compiles.length]).toEqual([1, 0]);
+  });
+});
+
+// BT-6b/T-0286 (SCH-12, US-ONB-3): while a source is catching up and its last gather ended succeeded or capped, its next
+// round is due one catch-up pause after that gather ended; otherwise the gather interval from its start applies.
+describe("the catch-up pause (SCH-12, US-ONB-3)", () => {
+  const BEHIND = new Date(T0.getTime() - 30 * DAY);
+  /**
+   * A run the scheduler did not start (a Gather now, or Start reading), ended with the given status. Its window is the
+   * day that ends at windowEnd, so a succeeded or capped run left the cursor there, as SCH-8 writes it.
+   */
+  function ended(source: SourceId, status: Exclude<RunStatus, "running">, startedAt: Date, endedAt: Date, reason: string | null = null, windowEnd: Date = BEHIND): RunRecord {
+    return { ...record(source, "20261202T114000Z-000000a1", startedAt, { start: new Date(windowEnd.getTime() - DAY).toISOString(), end: windowEnd.toISOString() }), status, endedAt: endedAt.toISOString(), failureReason: reason };
+  }
+  const startsAt = () => world.starts.map((start) => (start.at.getTime() - T0.getTime()) / MINUTE);
+
+  it("a catching-up source whose last gather ended succeeded is due one pause after it ended, and not before", async () => {
+    world.cursors.set("notion", BEHIND);
+    world.records.set("notion", [ended("notion", "succeeded", new Date(T0.getTime() - 20 * MINUTE), T0)]);
+    scheduler.hold(PASEO);
+    await advance(9 * TICK_MS);
+    const before = world.starts.length;
+    await advance(TICK_MS);
+    expect([before, startsAt()]).toEqual([0, [10, 10, 10, 10]]);
+  });
+
+  it("the pause counts from when the last gather ended, not from when it started", async () => {
+    world.cursors.set("notion", BEHIND);
+    world.records.set("notion", [ended("notion", "succeeded", new Date(T0.getTime() - 50 * MINUTE), T0)]);
+    scheduler.hold(PASEO);
+    await advance(9 * TICK_MS);
+    const before = world.starts.length;
+    await advance(TICK_MS);
+    expect([before, world.starts.length]).toEqual([0, 4]);
+  });
+
+  it("a capped last gather counts as succeeded for the pause", async () => {
+    world.cursors.set("notion", BEHIND);
+    world.records.set("notion", [ended("notion", "capped", new Date(T0.getTime() - 20 * MINUTE), T0)]);
+    scheduler.hold(PASEO);
+    await advance(9 * TICK_MS);
+    const before = world.starts.length;
+    await advance(TICK_MS);
+    expect([before, world.starts.length]).toEqual([0, 4]);
+  });
+
+  it.each([
+    ["failed", "synthetic"],
+    ["timed_out", "synthetic"],
+    ["failed", "The gather stopped: you have reached your usage limit."],
+  ] as const)("a %s last gather (%s) waits the full gather interval from its start, even while catching up", async (status, reason) => {
+    world.cursors.set("notion", BEHIND);
+    world.records.set("notion", [ended("notion", status, new Date(T0.getTime() - 20 * MINUTE), T0, reason)]);
+    scheduler.hold(PASEO);
+    await advance(159 * TICK_MS);
+    const before = world.starts.length;
+    await advance(TICK_MS);
+    expect([before, startsAt()[0]]).toEqual([0, 160]);
+  });
+
+  it("a caught-up source whose last gather ended succeeded waits the full gather interval from its start", async () => {
+    world.records.set("notion", [ended("notion", "succeeded", new Date(T0.getTime() - 20 * MINUTE), T0, null, T0)]);
+    scheduler.hold(PASEO);
+    await advance(159 * TICK_MS);
+    const before = world.starts.length;
+    await advance(TICK_MS);
+    expect([before, startsAt()]).toEqual([0, [160]]);
+  });
+
+  it("in one tick only the catching-up source is due early; the caught-up one waits its interval", async () => {
+    world.connectors = { ok: true, sources: ["notion", "claude-docs"], waiting: [] };
+    world.cursors.set("notion", BEHIND);
+    world.cursors.set("claude-docs", T0);
+    world.records.set("notion", [ended("notion", "succeeded", new Date(T0.getTime() - 20 * MINUTE), T0)]);
+    world.records.set("claude-docs", [ended("claude-docs", "succeeded", new Date(T0.getTime() - 20 * MINUTE), T0, null, T0)]);
+    scheduler.hold(PASEO);
+    await advance(10 * TICK_MS);
+    expect(world.starts.map((start) => start.source)).toEqual(["notion", "notion", "notion", "notion"]);
+  });
+
+  // SCH-9 T-0058 note: a run recorded succeeded whose cursor write failed costs one gather per interval, never one per pause.
+  it("a catching-up source whose cursor did not move past where its last window began waits the full gather interval", async () => {
+    world.cursors.set("notion", new Date(BEHIND.getTime() - DAY + HOUR));
+    world.records.set("notion", [ended("notion", "succeeded", new Date(T0.getTime() - 20 * MINUTE), T0)]);
+    scheduler.hold(PASEO);
+    await advance(159 * TICK_MS);
+    const before = world.starts.length;
+    await advance(TICK_MS);
+    expect([before, startsAt()[0]]).toEqual([0, 160]);
+  });
+
+  it("a source with no cursor after a succeeded first gather (its cursor write failed) waits the full gather interval", async () => {
+    world.cursors.set("notion", null);
+    world.records.set("notion", [ended("notion", "succeeded", new Date(T0.getTime() - 20 * MINUTE), T0)]);
+    scheduler.hold(PASEO);
+    await advance(159 * TICK_MS);
+    const before = world.starts.length;
+    await advance(TICK_MS);
+    expect([before, startsAt()[0]]).toEqual([0, 160]);
+  });
+
+  it("a source whose cursor cannot be read is not treated as catching up: it waits the full gather interval", async () => {
+    world.records.set("notion", [ended("notion", "succeeded", new Date(T0.getTime() - 20 * MINUTE), T0)]);
+    scheduler = createScheduler({ ...makeDeps(), readCursor: async () => ({ ok: false, message: "Gather is off: state/cursors/notion.json in the Zaki folder is not valid JSON." }) });
+    scheduler.hold(PASEO);
+    await advance(159 * TICK_MS);
+    const before = world.starts.length;
+    await advance(TICK_MS);
+    expect([before, startsAt()[0]]).toEqual([0, 160]);
+  });
+
+  it("a catching-up source whose last run record has no window (written before windows) waits the full gather interval", async () => {
+    world.cursors.set("notion", BEHIND);
+    const { window: _none, ...old } = ended("notion", "succeeded", new Date(T0.getTime() - 20 * MINUTE), T0);
+    world.records.set("notion", [old]);
+    scheduler.hold(PASEO);
+    await advance(159 * TICK_MS);
+    const before = world.starts.length;
+    await advance(TICK_MS);
+    expect([before, startsAt()[0]]).toEqual([0, 160]);
+  });
+
+  it("the pause never makes a round later than the gather interval would (an end time after its start plus the interval)", async () => {
+    world.cursors.set("notion", BEHIND);
+    world.records.set("notion", [ended("notion", "succeeded", new Date(T0.getTime() - 3 * HOUR), new Date(T0.getTime() + HOUR))]);
+    scheduler.hold(PASEO);
+    await advance(TICK_MS);
+    expect(startsAt()).toEqual([1, 1, 1, 1]);
+  });
+
+  it("schedule.state's next run is the round's own answer: one pause after a succeeded gather ended, the interval after a failed one started", async () => {
+    world.connectors = { ok: true, sources: ["notion", "claude-docs"], waiting: [] };
+    world.cursors.set("notion", BEHIND);
+    world.cursors.set("claude-docs", BEHIND);
+    world.records.set("notion", [ended("notion", "capped", new Date(T0.getTime() - 20 * MINUTE), T0)]);
+    world.records.set("claude-docs", [ended("claude-docs", "failed", new Date(T0.getTime() - 20 * MINUTE), T0, "synthetic")]);
+    const state = await scheduler.state({});
+    expect(state.ok && state.sources.map((entry) => [entry.source, entry.catchingUp, entry.nextRunAt])).toEqual([
+      ["notion", true, new Date(T0.getTime() + 10 * MINUTE).toISOString()],
+      ["claude-docs", true, new Date(T0.getTime() + 160 * MINUTE).toISOString()],
+    ]);
+  });
+
+  it("a source never read reads its first month in rounds one pause apart, then returns to the gather interval (US-ONB-3)", async () => {
+    world.cursors.set("notion", null);
+    world.runawayLimit = 60;
+    scheduler.hold(PASEO);
+    await advance(DAY);
+    // 30 days in day-sized windows stepping 23 hours: 32 gathers, 8 rounds of 4; then every 3 hours.
+    const rounds = [1, 11, 21, 31, 41, 51, 61, 71].flatMap((minute) => [minute, minute, minute, minute]);
+    expect(startsAt()).toEqual([...rounds, 251, 431, 611, 791, 971, 1151, 1331]);
+  });
+
+  it("the pinned values: 4 gathers a round, a 10-minute pause, and a 3-hour default interval", () => {
+    expect([MAX_GATHERS_PER_ROUND, CATCH_UP_PAUSE_MS, zakiSettingsSchema.parse({ folder: "/synthetic/Zaki" }).gatherIntervalHours]).toEqual([4, 10 * MINUTE, 3]);
   });
 });
 

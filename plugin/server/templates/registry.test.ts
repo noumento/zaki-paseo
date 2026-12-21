@@ -44,26 +44,26 @@ describe("template registry", () => {
       ["index.md", 1],
       ["log.md", 1],
       [".claude/settings.json", 7],
-      [".claude/skills/gather/SKILL.md", 6],
+      [".claude/skills/gather/SKILL.md", 7],
       ["know-how/corrections.md", 1],
       ["wiki/more.md", 1],
       ["wiki/duplicates.md", 1],
-      [".claude/skills/compile/SKILL.md", 9],
+      [".claude/skills/compile/SKILL.md", 10],
       [".claude/skills/brain-search/SKILL.md", 4],
       ["know-how/triage-rules.md", 1],
-      [".claude/skills/onboarding/SKILL.md", 2],
+      [".claude/skills/onboarding/SKILL.md", 3],
       [".claude/skills/learning/SKILL.md", 6],
     ]);
   });
 
   it.each([
-    [".claude/skills/compile/SKILL.md", COMPILE_SKILL_BODY, 9],
+    [".claude/skills/compile/SKILL.md", COMPILE_SKILL_BODY, 10],
     [".claude/skills/brain-search/SKILL.md", BRAIN_SEARCH_SKILL_BODY, 4],
     ["know-how/corrections.md", CORRECTIONS_BODY, 1],
     ["wiki/more.md", INDEX_OVERFLOW_BODY, 1],
     ["wiki/duplicates.md", DUPLICATES_BODY, 1],
     ["know-how/triage-rules.md", TRIAGE_RULES_BODY, 1],
-    [".claude/skills/onboarding/SKILL.md", ONBOARDING_SKILL_BODY, 2],
+    [".claude/skills/onboarding/SKILL.md", ONBOARDING_SKILL_BODY, 3],
     [".claude/skills/learning/SKILL.md", LEARNING_SKILL_BODY, 6],
   ])("template %s carries its module's body under the version marker", (p, body, version) => {
     const entry = TEMPLATES.files.find((f) => f.path === p);

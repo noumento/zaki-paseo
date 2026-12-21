@@ -185,6 +185,7 @@ describe("snapshotChangedPages writes one raw note per changed page (PG-6)", () 
       model: "none",
       usage: null,
       secretsRemoved: 0,
+      kindCounts: { kinds: [], other: 2 },
     });
     expect(await logMd()).toBe(`- ${runId(1)} pages succeeded ${NOW.toISOString()} notes 2 valid, 0 invalid\n`);
   });

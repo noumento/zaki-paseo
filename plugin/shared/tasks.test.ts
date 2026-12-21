@@ -455,3 +455,75 @@ describe("TRU-4: a task's started time in its file", () => {
     expect(parseTaskFile(withLine(line))).toEqual({ ok: false, code });
   });
 });
+
+// BT-6b/T-0288 (TSK-14): asked, the local date the task's request was first made, read by the plugin from its
+// source notes at ingest. Optional, after started, written only when it has a value.
+const ASKED: Task = { ...STARTED, asked: "2026-11-28" };
+
+/** A whole task file as the plugin wrote it before TSK-14: every optional key but asked, hand-written here. */
+const PRE_TSK14_FILE = [
+  "---",
+  'id: "t-0123456789ab"',
+  'title: "Send Sam the signed invoice"',
+  'status: "todo"',
+  'created: "2026-12-04T10:00:00.000Z"',
+  'updated: "2026-12-04T11:30:00.000Z"',
+  "due: null",
+  'sources: [{"note":"sources/gmail/20261204T090000Z-0a1b2c3d/msg-1.md","link":"https://mail.example.test/m/1","quote":"q","author":null}]',
+  "related: []",
+  "session: null",
+  "rejectReason: null",
+  "rejectNote: null",
+  "project: null",
+  "proposed_project: null",
+  'task_type: "invoice-reply"',
+  'kept: "2026-12-14T10:00:00.000Z"',
+  'drafts: ["what-i-did.md"]',
+  'started: "2026-12-14T11:00:00.000Z"',
+  "---",
+  "",
+  "## Brief",
+  "",
+  "## Next step",
+  "",
+  "Reply with the PDF.",
+  "",
+].join("\n");
+
+describe("TSK-14: a task's asked date in its file", () => {
+  it("serializeTask writes asked after started, as the last frontmatter key", () => {
+    const lines = serializeTask(ASKED).split("\n");
+    expect(lines.slice(lines.indexOf("---", 1) - 2, lines.indexOf("---", 1) + 1)).toEqual(['started: "2026-12-14T11:00:00.000Z"', 'asked: "2026-11-28"', "---"]);
+  });
+
+  it("parseTaskFile reads back the task with an asked date serializeTask wrote", () => {
+    expect(parseTaskFile(serializeTask(ASKED))).toEqual({ ok: true, task: ASKED });
+  });
+
+  it("parseTaskFile reads an asked date in a file with no other optional key", () => {
+    const parsed = parseTaskFile(withLine('asked: "2026-11-28"'));
+    expect(parsed.ok && parsed.task.asked).toBe("2026-11-28");
+  });
+
+  it("a task file written before TSK-14 parses with no asked date and serializes back byte for byte", () => {
+    const parsed = parseTaskFile(PRE_TSK14_FILE);
+    expect([parsed.ok, parsed.ok && "asked" in parsed.task, parsed.ok && serializeTask(parsed.task) === PRE_TSK14_FILE]).toEqual([true, false, true]);
+  });
+
+  it.each([
+    ["an asked datetime", 'asked: "2026-11-28T10:00:00.000Z"', "invalid"],
+    ["an asked month 13", 'asked: "2026-13-01"', "invalid"],
+    ["an asked day that does not exist", 'asked: "2026-02-30"', "invalid"],
+    ["an asked date written day first", 'asked: "12/01/2026"', "invalid"],
+    ["an empty asked date", 'asked: ""', "invalid"],
+    ["a null asked date", "asked: null", "invalid"],
+    ["an asked date that is a number", "asked: 20261128", "invalid"],
+    ["a repeated asked date", 'asked: "2026-11-28"\nasked: "2026-11-28"', "repeated_key"],
+  ])("parseTaskFile refuses %s", (_, line, code) => {
+    expect(parseTaskFile(withLine(line))).toEqual({ ok: false, code });
+  });
+
+  it("taskSchema refuses an asked date that is not an ISO date, and takes one that is (control)", () => {
+    expect([taskSchema.safeParse({ ...ASKED, asked: "28 Nov 2026" }).success, taskSchema.safeParse(ASKED).success]).toEqual([false, true]);
+  });
+});

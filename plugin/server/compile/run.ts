@@ -287,6 +287,7 @@ export function createCompileRunner(deps: CompileRunnerDeps): CompileRunner {
       types,
       taskTypes: await deps.readTaskTypes(folder),
       env: deps.env,
+      now: deps.now(),
     });
     if (!built.ok) return refuse(built.message);
     // The skill reads the proposals file, and the judge refuses a Read of a missing file, so an empty one is

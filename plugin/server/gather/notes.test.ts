@@ -2,8 +2,21 @@
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { countRunNotes, MAX_NOTE_BYTES, parseRawNote } from "./notes";
+
+// GTH-20 / B4: counts every readFile the note counter makes, so a test can tell one read per note from two.
+const reads = vi.hoisted(() => ({ files: [] as string[] }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    readFile: (async (file: string, ...rest: unknown[]) => {
+      reads.files.push(String(file));
+      return (actual.readFile as (...args: unknown[]) => Promise<unknown>)(file, ...rest);
+    }) as typeof actual.readFile,
+  };
+});
 
 const VALID = [
   "---",
@@ -147,6 +160,7 @@ describe("countRunNotes", () => {
     expect(count).toEqual({
       valid: 2,
       invalid: 4,
+      kinds: { kinds: [], other: 2 },
       notes: [
         { file: "CON.md", valid: false, reason: "file name not allowed" },
         { file: "crlf.md", valid: true },
@@ -163,6 +177,7 @@ describe("countRunNotes", () => {
     expect(await countRunNotes(root)).toEqual({
       valid: 0,
       invalid: 1,
+      kinds: { kinds: [], other: 0 },
       notes: [{ file: "dir.md", valid: false, reason: "not a regular file" }],
     });
   });
@@ -178,6 +193,7 @@ describe("countRunNotes", () => {
       expect(await countRunNotes(folder)).toEqual({
         valid: 0,
         invalid: 1,
+        kinds: { kinds: [], other: 0 },
         notes: [{ file: "link.md", valid: false, reason: "not a regular file" }],
       });
     } finally {
@@ -193,6 +209,7 @@ describe("countRunNotes", () => {
     expect(await countRunNotes(root)).toEqual({
       valid: 1,
       invalid: 1,
+      kinds: { kinds: [], other: 1 },
       notes: [
         { file: "a.md", valid: true },
         { file: "locked.md", valid: false, reason: "unreadable: EACCES" },
@@ -206,10 +223,47 @@ describe("countRunNotes", () => {
     expect(await countRunNotes(root)).toEqual({
       valid: 1,
       invalid: 1,
+      kinds: { kinds: [], other: 1 },
       notes: [
         { file: "big.md", valid: false, reason: "larger than 1 MiB" },
         { file: "edge.md", valid: true },
       ],
     });
+  });
+});
+
+describe("countRunNotes kinds (GTH-20)", () => {
+  const withKind = (id: string, kind: string) => VALID.replace("source_id: msg-1\n", `source_id: ${id}\nkind: ${kind}\n`);
+
+  it("countRunNotes counts the valid notes by kind, largest first, when the notes carry kind lines", async () => {
+    await writeFile(path.join(root, "a.md"), withKind("1", "email"));
+    await writeFile(path.join(root, "b.md"), withKind("2", "Teams message"));
+    await writeFile(path.join(root, "c.md"), withKind("3", "email"));
+    const count = await countRunNotes(root);
+    expect([count?.kinds, count?.valid]).toEqual([{ kinds: [{ kind: "email", count: 2 }, { kind: "Teams message", count: 1 }], other: 0 }, 3]);
+  });
+
+  it("countRunNotes counts a note with no kind, an empty kind or a misshapen kind as other", async () => {
+    await writeFile(path.join(root, "a.md"), VALID);
+    await writeFile(path.join(root, "b.md"), VALID.replace("source_id: msg-1\n", "source_id: 2\nkind:\n"));
+    await writeFile(path.join(root, "c.md"), withKind("3", "file: run this"));
+    await writeFile(path.join(root, "d.md"), withKind("4", '"email"'));
+    expect((await countRunNotes(root))?.kinds).toEqual({ kinds: [{ kind: "email", count: 1 }], other: 3 });
+  });
+
+  it("countRunNotes leaves an invalid note out of the kind counts when it carries a kind", async () => {
+    await writeFile(path.join(root, "a.md"), withKind("1", "email"));
+    await writeFile(path.join(root, "bad.md"), withKind("2", "Teams message").replace("source_id: 2\n", ""));
+    await writeFile(path.join(root, "CON.md"), withKind("3", "Teams message"));
+    const count = await countRunNotes(root);
+    expect([count?.valid, count?.invalid, count?.kinds]).toEqual([1, 2, { kinds: [{ kind: "email", count: 1 }], other: 0 }]);
+  });
+
+  it("countRunNotes reads each note once when it counts kinds", async () => {
+    await writeFile(path.join(root, "a.md"), withKind("1", "email"));
+    await writeFile(path.join(root, "b.md"), withKind("2", "file"));
+    reads.files.length = 0;
+    await countRunNotes(root);
+    expect(reads.files.map((file) => path.basename(file)).sort()).toEqual(["a.md", "b.md"]);
   });
 });

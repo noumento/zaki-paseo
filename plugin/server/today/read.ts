@@ -103,6 +103,8 @@ function taskRow(task: Task, switchedOn: readonly string[]): Omit<TodayTodoRow, 
     why: task.brief === "" ? null : task.brief.split("\n")[0],
     source: sourceLabel(task, switchedOn),
     created: task.created,
+    // UI-27 (BT-6b/T-0290): the asked date only when the task has one.
+    ...(task.asked === undefined ? {} : { asked: task.asked }),
     due: task.due === null ? null : task.due.date,
   };
 }

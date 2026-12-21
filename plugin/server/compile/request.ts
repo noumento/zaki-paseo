@@ -2,17 +2,20 @@
 // AGT-8), or refuses. A pure function: the compile runner calls Paseo with the result. The prompt
 // carries only values the plugin made: the run id, the gather run folders, the pages to fix and
 // the result file's full path (T-0076), the page types, and (BT-5g/T-0211, TTY-3) the active task types'
-// slugs and names, read by the plugin from the task type pages.
+// slugs and names, read by the plugin from the task type pages; and (BT-6b/T-0287, CMP-11) today's date in his local
+// time and the suggestion window.
 import path from "node:path";
 import { isBrainPagePath } from "../../shared/compile-rpc";
 import { isTypeIdShape } from "../../shared/ontology";
 import { runIdSchema, sourceIdSchema } from "../../shared/gather";
+import { suggestionWindowStart, SUGGESTION_WINDOW_DAYS } from "../../shared/suggestion-window";
 import { isTaskTypeSlug, taskTypeNameSchema } from "../../shared/task-types";
 import type { ZakiSettings } from "../../shared/settings";
 import { checkClaudeCredentials, type EnvLike } from "../env-guard";
 import type { AgentCreateOptions } from "../gather/request";
 import { runFolderFor } from "../runs-store";
 import { COMPILE_SKILL_PATH, NOTES_ARE_DATA } from "../templates/compile-skill";
+import { localDate } from "../today/read";
 import { MAX_RUNS_PER_COMPILE } from "./ledger";
 import { compileResultPath } from "./result";
 
@@ -37,6 +40,10 @@ export interface CompileRequestInput {
   /** TTY-3: the active task types (readActiveTaskTypes), read at this compile's start; none when they could not be read. */
   taskTypes: readonly { slug: string; name: string }[];
   env: EnvLike;
+  /** CMP-11: the compile's start time, from the runner's injected clock. */
+  now: Date;
+  /** The time zone his local date is read in; the daemon's own zone when unset, as Today reads it. */
+  timeZone?: string;
 }
 
 export type CompileRequestResult = { ok: true; request: AgentCreateOptions } | { ok: false; message: string };
@@ -102,6 +109,19 @@ export function taskTypesLine(taskTypes: readonly { slug: string; name: string }
   return "task_types: " + (listed.length === 0 ? "none" : JSON.stringify(listed).replace(HIDDEN, escapeUnits));
 }
 
+/** CMP-11: his local date, YYYY-MM-DD, and the first date of the suggestion window; null when either cannot be read. */
+function datesFor(now: Date, timeZone: string | undefined): { today: string; start: string } | null {
+  let today: string;
+  try {
+    today = localDate(now, timeZone);
+  } catch {
+    // An invalid date or an unknown time zone: Intl refuses it with a RangeError.
+    return null;
+  }
+  const start = suggestionWindowStart(today);
+  return start === null ? null : { today, start };
+}
+
 export function buildCompileRequest(input: CompileRequestInput): CompileRequestResult {
   const credentials = checkClaudeCredentials(input.env);
   if (!credentials.ok) return refuse(credentials.message);
@@ -116,6 +136,8 @@ export function buildCompileRequest(input: CompileRequestInput): CompileRequestR
   // The ids are printed in the prompt, so each must have the type-id shape (no line break, separator or comma).
   if (input.types.length === 0 || !input.types.every(isTypeIdShape)) return refuse("The page types are not valid.");
   if (!input.pagesToFix.every((page) => isPageToFix(page, input.types))) return refuse("A page to fix is not a brain page.");
+  const dates = datesFor(input.now, input.timeZone);
+  if (dates === null) return refuse("The date is not valid.");
 
   // The folders the runs store created, as relative paths with forward slashes.
   const folders = input.gatherRuns.map((run) =>
@@ -136,6 +158,8 @@ export function buildCompileRequest(input: CompileRequestInput): CompileRequestR
         "result_file: " + compileResultPath(input.zakiFolder, input.runId),
         "page_types: " + input.types.join(", "),
         PAGE_TYPES_SENTENCE,
+        "today: " + dates.today,
+        `suggestion_window: ${dates.start} to ${dates.today}, the last ${SUGGESTION_WINDOW_DAYS} days`,
         taskTypesLine(input.taskTypes),
       ].join("\n"),
       config: {

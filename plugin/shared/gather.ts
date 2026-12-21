@@ -40,6 +40,7 @@ export function isValidNoteFileName(name: string): boolean {
 export const RAW_NOTE_FIELDS = {
   source: "source",
   sourceId: "source_id",
+  kind: "kind",
   link: "link",
   author: "author",
   date: "date",
@@ -175,6 +176,52 @@ export function skippedPagesOf(record: { skippedPages?: SkippedPage[] }): Skippe
 export const gatherWindowSchema = z.strictObject({ start: isoTime, end: isoTime });
 export type GatherWindowRecord = z.infer<typeof gatherWindowSchema>;
 
+/**
+ * GTH-20: the shape a note's kind must have to be kept: 1 to 30 characters (code points), letters of any
+ * script, digits 0-9, spaces and hyphens, starting with a letter or digit. A session that read outsider
+ * text writes the kind, so anything else counts as OTHER_KIND and is never stored or shown.
+ */
+export const NOTE_KIND_PATTERN = /^[\p{L}0-9][\p{L}0-9 -]{0,29}$/u;
+/** GTH-20: the most kinds one run record keeps; the rest are added to OTHER_KIND. */
+export const MAX_NOTE_KINDS = 8;
+/** GTH-20: the bucket for a missing kind, a kind that fails the shape, and the kinds past MAX_NOTE_KINDS. */
+export const OTHER_KIND = "other";
+
+/** A kind the run record may keep: the shape, and not OTHER_KIND in any case. */
+export function isKeptNoteKind(kind: string): boolean {
+  return NOTE_KIND_PATTERN.test(kind) && kind.toLowerCase() !== OTHER_KIND;
+}
+
+/** The kinds' order: count descending, then code-unit order (never locale order, which differs by machine). */
+function byCountThenKind(a: { kind: string; count: number }, b: { kind: string; count: number }): number {
+  if (a.count !== b.count) return b.count - a.count;
+  return a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0;
+}
+
+/** GTH-20: a run's valid notes counted by kind; kinds largest first, ties in code-unit order, then OTHER_KIND. */
+export const noteKindCountsSchema = z.strictObject({
+  kinds: z
+    .array(z.strictObject({ kind: z.string().refine(isKeptNoteKind, "a kind that fails the allow-list"), count: z.number().int().positive() }))
+    .max(MAX_NOTE_KINDS)
+    .refine((kinds) => new Set(kinds.map((entry) => entry.kind)).size === kinds.length, "a kind is listed twice")
+    .refine((kinds) => kinds.every((entry, i) => i === 0 || byCountThenKind(kinds[i - 1], entry) < 0), "kinds out of order"),
+  other: noteCount,
+});
+export type NoteKindCounts = z.infer<typeof noteKindCountsSchema>;
+
+/** GTH-20: counts the kinds of a run's valid notes (undefined for a note with no kind line). */
+export function countNoteKinds(kinds: readonly (string | undefined)[]): NoteKindCounts {
+  const tally = new Map<string, number>();
+  let other = 0;
+  for (const kind of kinds) {
+    if (kind !== undefined && isKeptNoteKind(kind)) tally.set(kind, (tally.get(kind) ?? 0) + 1);
+    else other += 1;
+  }
+  const sorted = Array.from(tally, ([kind, count]) => ({ kind, count })).sort(byCountThenKind);
+  for (const entry of sorted.slice(MAX_NOTE_KINDS)) other += entry.count;
+  return { kinds: sorted.slice(0, MAX_NOTE_KINDS), other };
+}
+
 /** The record of one run, stored as state/runs/{run id}.json (GTH-7). */
 export const runRecordSchema = z.object({
   runId: runIdSchema,
@@ -195,6 +242,8 @@ export const runRecordSchema = z.object({
   cappedDates: cappedDatesSchema.optional(),
   /** Pages the session skipped for size or access (GTH-14); absent when none, and in records before T-0044. */
   skippedPages: z.array(skippedPageSchema).optional(),
+  /** The run's valid notes counted by kind (GTH-20); absent in records before T-0293. */
+  kindCounts: noteKindCountsSchema.optional(),
 }).superRefine((record, ctx) => {
   const running = record.status === "running";
   const failing = record.status === "failed" || record.status === "timed_out";
@@ -212,6 +261,12 @@ export const runRecordSchema = z.object({
   }
   if ((record.status === "capped") !== (record.cappedDates !== undefined)) {
     ctx.addIssue({ code: "custom", path: ["cappedDates"], message: "only a capped record names capped dates" });
+  }
+  if (running && record.kindCounts !== undefined) {
+    ctx.addIssue({ code: "custom", path: ["kindCounts"], message: "a running record counts no kinds" });
+  }
+  if (record.kindCounts !== undefined && record.kindCounts.kinds.reduce((sum, entry) => sum + entry.count, record.kindCounts.other) !== record.notesValid) {
+    ctx.addIssue({ code: "custom", path: ["kindCounts"], message: "the kind counts do not add up to the valid notes" });
   }
   if (running && record.skippedPages !== undefined) {
     ctx.addIssue({ code: "custom", path: ["skippedPages"], message: "a running record names no skipped page" });

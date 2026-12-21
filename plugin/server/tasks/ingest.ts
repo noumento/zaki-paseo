@@ -24,6 +24,12 @@
 // a task type page the task type store lists as active, read once here inside the lock. Any other value, a draft
 // that merges into an open task, or a folder that cannot be read keeps no tag; the task is still written, and the
 // kept and dropped tags are counted (only for drafts that became or merged into a task).
+//
+// BT-6b/T-0289 (TSK-13): a draft that would create a task is kept only when one of its source notes, by the note's own
+// date field, is dated from the suggestion window's first day, counted back from today in the user's local time, to
+// today + 1 day (a date written without a zone can read as tomorrow; a sender sets a message's date, so a later date
+// is outside). A note with no readable date counts as outside. A draft that adds to an existing task, named or found by a
+// shared source, is not affected. When today cannot be read, no draft creates a task.
 import { constants, promises as fsp } from "node:fs";
 import path from "node:path";
 import { MAX_PROJECT_PROPOSALS, projectProposalDraftSchema, proposalListSchema, taskDraftListSchema, taskDraftSchema, type TaskDraft } from "../../shared/compile-result";
@@ -40,6 +46,9 @@ import { listProjects, nodeProjectStoreDeps, type ProjectRef, type ProjectStoreD
 import { isTaskTypeSlug } from "../../shared/task-types";
 import { listTaskTypes } from "../task-types/store";
 import { nodeStoreFs, type StoreFs } from "../runs-store";
+import { suggestionWindowStart } from "../../shared/suggestion-window";
+import { localDate } from "../today/read";
+import { noteAskedDate } from "./note-date";
 import { listTasks, nodeTaskStoreDeps, readTask, type TaskStoreDeps, writeTask } from "./store";
 
 export interface IngestInput {
@@ -66,6 +75,8 @@ export interface IngestDeps {
   proposalsFs?: StoreFs;
   /** TTY-3: lists the task type pages; the task type store's listTaskTypes when left out. */
   listTaskTypes?: ListTaskTypes;
+  /** TSK-14: the zone of the user's local date a note's time is read in; the daemon's own zone when left out. */
+  timeZone?: string;
 }
 
 type ListTaskTypes = (root: string) => ReturnType<typeof listTaskTypes>;
@@ -128,8 +139,14 @@ async function isPlainFileAt(store: TaskStoreDeps, realRoot: string, zakiFolder:
   return stats.isFile() && stats.nlink === 1;
 }
 
-/** The author from a raw note's own frontmatter, or null; undefined when the note fails a check. */
-async function noteAuthor(store: TaskStoreDeps, realRoot: string, input: IngestInput, note: string): Promise<string | null | undefined> {
+/** What ingest takes from a raw note's own frontmatter: its author (TSK-3 note) and its local date (TSK-14), each or null. */
+interface NoteFacts {
+  author: string | null;
+  asked: string | null;
+}
+
+/** The author and local date from a raw note's own frontmatter, in one read; undefined when the note fails a check. */
+async function noteFacts(store: TaskStoreDeps, realRoot: string, input: IngestInput, note: string, timeZone: string | undefined): Promise<NoteFacts | undefined> {
   const parts = note.split("/");
   // The draft schema has already held the path to sources/{source}/{run id}/{note file name}.
   const [, source, runId] = parts;
@@ -148,7 +165,49 @@ async function noteAuthor(store: TaskStoreDeps, realRoot: string, input: IngestI
   }
   const parsed = parseRawNote(text);
   const author = parsed.ok ? parsed.fields[RAW_NOTE_FIELDS.author] : undefined;
-  return author !== undefined && AUTHOR.test(author) ? author : null;
+  const date = parsed.ok ? parsed.fields[RAW_NOTE_FIELDS.date] : undefined;
+  return { author: author !== undefined && AUTHOR.test(author) ? author : null, asked: noteAskedDate(date, timeZone) };
+}
+
+/** TSK-14: the earliest of the dates given, ignoring null; undefined when there is none. Dates are fixed-width ISO text. */
+function earliest(dates: readonly (string | null | undefined)[]): string | undefined {
+  let first: string | undefined;
+  for (const date of dates) {
+    if (typeof date === "string" && (first === undefined || date < first)) first = date;
+  }
+  return first;
+}
+
+/** TSK-13: the dates, YYYY-MM-DD, a source note may carry and still start a new task: the window's first day to today + 1 day. */
+interface DateRange {
+  first: string;
+  last: string;
+}
+
+const DAY_MS = 86_400_000;
+
+/** TSK-13: the range for the clock and zone given; null when today cannot be read (fail closed). */
+function recentRange(now: Date, timeZone: string | undefined): DateRange | null {
+  try {
+    const today = localDate(now, timeZone);
+    const first = suggestionWindowStart(today);
+    // A non-null first day means today is a real YYYY-MM-DD date, which Date.parse reads as UTC midnight.
+    if (first === null) return null;
+    return { first, last: new Date(Date.parse(today) + DAY_MS).toISOString().slice(0, 10) };
+  } catch {
+    return null;
+  }
+}
+
+/** TSK-13: whether at least one source note is dated inside the range. Dates are fixed-width ISO text. */
+function isRecent(sources: readonly CheckedSource[], range: DateRange | null): boolean {
+  return range !== null && sources.some((checked) => checked.asked !== null && checked.asked >= range.first && checked.asked <= range.last);
+}
+
+/** A source as the draft's checks keep it: the task's source, and its note's local date beside it (never written in the source). */
+interface CheckedSource {
+  source: TaskSource;
+  asked: string | null;
 }
 
 async function relatedExists(store: TaskStoreDeps, realRoot: string, input: IngestInput, page: RelatedPage): Promise<boolean> {
@@ -162,21 +221,21 @@ const redacted = (text: string) => redactText(text).text;
 /** A section line that starts with "#" would open a heading; it is kept, escaped (ruling 2). */
 const section = (text: string) => redacted(lineEndings(text)).trim().replace(/(^|\n)#/g, "$1\\#");
 
-/** The draft's sources with the plugin's authors, cleaned; null when any source fails a check. */
-async function checkedSources(store: TaskStoreDeps, realRoot: string, input: IngestInput, sources: readonly DraftSource[]): Promise<TaskSource[] | null> {
-  const result: TaskSource[] = [];
+/** The draft's sources with the plugin's authors and their notes' dates, cleaned; null when any source fails a check. */
+async function checkedSources(store: TaskStoreDeps, realRoot: string, input: IngestInput, sources: readonly DraftSource[], timeZone: string | undefined): Promise<CheckedSource[] | null> {
+  const result: CheckedSource[] = [];
   for (const source of sources) {
     // A link holding a secret cannot be kept whole, and a cut link is no link.
     if (redactText(source.link).count > 0) return null;
-    const author = await noteAuthor(store, realRoot, input, source.note);
-    if (author === undefined) return null;
-    result.push({ note: source.note, link: source.link, quote: redacted(lineEndings(source.quote)), author });
+    const facts = await noteFacts(store, realRoot, input, source.note, timeZone);
+    if (facts === undefined) return null;
+    result.push({ source: { note: source.note, link: source.link, quote: redacted(lineEndings(source.quote)), author: facts.author }, asked: facts.asked });
   }
   return result;
 }
 
-const shares = (task: Task, sources: readonly TaskSource[]) =>
-  task.sources.some((own) => sources.some((s) => s.note === own.note || s.link === own.link));
+const shares = (task: Task, sources: readonly CheckedSource[]) =>
+  task.sources.some((own) => sources.some(({ source: s }) => s.note === own.note || s.link === own.link));
 
 function newId(randomBytes: IngestDeps["randomBytes"]): string {
   return "t-" + Buffer.from(randomBytes(6)).toString("hex");
@@ -225,10 +284,11 @@ export async function ingestDrafts(input: IngestInput, deps: IngestDeps): Promis
     // TTY-3: read here, inside the lock and after the session ended, never the list the prompt was given.
     const active = await readActiveTaskTypes(input.zakiFolder, deps.listTaskTypes);
     const tagging: Tagging = { active: new Set((active ?? []).map((t) => t.slug)), kept: 0, dropped: 0 };
+    const recent = recentRange(deps.now(), deps.timeZone);
     for (const raw of drafts) {
       let outcome: "created" | "merged" | "dropped";
       try {
-        outcome = await ingestOne(raw, input, deps, store, realRoot, tasks, names, tagging);
+        outcome = await ingestOne(raw, input, deps, store, realRoot, tasks, names, tagging, recent);
       } catch {
         outcome = "dropped";
       }
@@ -271,7 +331,7 @@ async function keepProposals(
       if (taken.has(foldName(title))) continue;
       let notesOk = true;
       for (const source of sources) {
-        if ((await noteAuthor(store, realRoot, input, source.note)) === undefined) notesOk = false;
+        if ((await noteFacts(store, realRoot, input, source.note, deps.timeZone)) === undefined) notesOk = false;
       }
       if (!notesOk) continue;
       const id = newProposalId(deps.randomBytes, ids);
@@ -317,16 +377,23 @@ interface Tagging {
 // isTaskTypeSlug here and in readActiveTaskTypes cannot be killed by a mutant while the store lists only slug-named files; kept as belt and braces (rt1 NIT-1).
 const isActiveSlug = (value: unknown, tagging: Tagging): value is string => typeof value === "string" && isTaskTypeSlug(value) && tagging.active.has(value);
 
-/** Adds the sources whose note the task does not have yet; never changes anything else (TSK-4). */
-async function merge(target: Task, sources: readonly TaskSource[], now: string, input: IngestInput, store: TaskStoreDeps, tasks: Task[]): Promise<"merged" | "dropped"> {
-  const added: TaskSource[] = [];
-  for (const source of sources) {
-    if (![...target.sources, ...added].some((own) => own.note === source.note)) added.push(source);
+/**
+ * Adds the sources whose note the task does not have yet; never changes anything else (TSK-4) but the asked date
+ * (TSK-14), which moves earlier when an added source the cap keeps is dated earlier. A task with no asked date stays
+ * without one: its other sources' dates are not known (orchestrator's ruling R4).
+ */
+async function merge(target: Task, sources: readonly CheckedSource[], now: string, input: IngestInput, store: TaskStoreDeps, tasks: Task[]): Promise<"merged" | "dropped"> {
+  const added: CheckedSource[] = [];
+  for (const checked of sources) {
+    if (![...target.sources, ...added.map((a) => a.source)].some((own) => own.note === checked.source.note)) added.push(checked);
   }
-  const kept = [...target.sources, ...added].slice(0, TASK_CAPS.sources);
+  const room = Math.max(0, TASK_CAPS.sources - target.sources.length);
+  const keptAdded = added.slice(0, room);
+  const kept = [...target.sources, ...keptAdded.map((a) => a.source)];
   if (kept.length === target.sources.length) return "dropped";
-  // Only the sources and the updated time change: never the status, title, brief or next step.
-  const task = taskSchema.parse({ ...target, sources: kept, updated: now });
+  const asked = target.asked === undefined ? undefined : earliest([target.asked, ...keptAdded.map((a) => a.asked)]);
+  // Only the sources, the updated time and the asked date change: never the status, title, brief or next step.
+  const task = taskSchema.parse({ ...target, sources: kept, updated: now, ...(asked === undefined ? {} : { asked }) });
   const written = await writeTask(input.zakiFolder, task, store);
   if (!written.ok) return "dropped";
   tasks[tasks.indexOf(target)] = task;
@@ -342,11 +409,12 @@ async function ingestOne(
   tasks: Task[],
   names: ProjectNames,
   tagging: Tagging,
+  recent: DateRange | null,
 ): Promise<"created" | "merged" | "dropped"> {
   const parsed = taskDraftSchema.safeParse(raw);
   if (!parsed.success) return "dropped";
   const draft: TaskDraft = parsed.data;
-  const sources = await checkedSources(store, realRoot, input, draft.sources);
+  const sources = await checkedSources(store, realRoot, input, draft.sources, deps.timeZone);
   if (sources === null) return "dropped";
   // TSK-4 / US-TSK-4: a rejected task does not come back from the same source, whatever the draft says.
   if (tasks.some((task) => task.status === "rejected" && shares(task, sources))) return "dropped";
@@ -372,7 +440,10 @@ async function ingestOne(
     if (named && merged === "merged") tagging.dropped++;
     return merged;
   }
+  // TSK-13: only a draft that would create a task gets here; it needs a source note dated inside the window.
+  if (!isRecent(sources, recent)) return "dropped";
 
+  const asked = earliest(sources.map((checked) => checked.asked));
   const id = newId(deps.randomBytes);
   // A new task never takes the name of anything already in tasks/, a file that is not a task included.
   const free = await readTask(input.zakiFolder, id, store);
@@ -384,7 +455,7 @@ async function ingestOne(
     created: now,
     updated: now,
     due: draft.due ? { date: draft.due.date, wording: redacted(draft.due.wording) } : null,
-    sources,
+    sources: sources.map((checked) => checked.source),
     related: draft.related ?? [],
     session: null,
     rejectReason: null,
@@ -393,6 +464,8 @@ async function ingestOne(
     brief: section(draft.brief),
     nextStep: section(draft.next_step),
     ...(taskType === undefined ? {} : { task_type: taskType }),
+    // TSK-14: the earliest of the source notes' own dates, read above; never anything the draft says.
+    ...(asked === undefined ? {} : { asked }),
   } satisfies Task);
   if (!built.success) return "dropped";
   const written = await writeTask(input.zakiFolder, built.data, store);

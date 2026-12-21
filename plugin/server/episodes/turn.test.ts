@@ -465,11 +465,11 @@ describe("EPI-5: Zaki's own first message is not his words", () => {
   const add = (episode: Episode, turnId: string, items: readonly unknown[]): Episode => appendTurn(episode, turnDelta(turnId, items, WHERE), AT);
 
   it("taskPrompt's first message holds the marker an episode drops", () => {
-    expect(taskPrompt(TASK).split("\n")[0]).toContain(`${ZAKI_WROTE_MARKER}.`);
+    expect(taskPrompt("2026-12-05", TASK).split("\n")[0]).toContain(`${ZAKI_WROTE_MARKER}.`);
   });
 
   it("appendTurn records no quote from Zaki's first message of a task session", () => {
-    const episode = add(taskEpisode(), "turn-1", [user(taskPrompt(TASK)), reply("Here is a plan.")]);
+    const episode = add(taskEpisode(), "turn-1", [user(taskPrompt("2026-12-05", TASK)), reply("Here is a plan.")]);
     expect(episode.words).toEqual([]);
     expect(renderEpisode(episode)).not.toContain("QUOTE-CANARY");
   });
@@ -480,7 +480,7 @@ describe("EPI-5: Zaki's own first message is not his words", () => {
   });
 
   it("appendTurn keeps his own message after Zaki's in a task episode's first turn", () => {
-    const episode = add(taskEpisode(), "turn-1", [user(taskPrompt(TASK)), user("Use the March figures")]);
+    const episode = add(taskEpisode(), "turn-1", [user(taskPrompt("2026-12-05", TASK)), user("Use the March figures")]);
     expect(episode.words).toEqual(["Use the March figures"]);
   });
 
@@ -489,7 +489,7 @@ describe("EPI-5: Zaki's own first message is not his words", () => {
   });
 
   it("appendTurn keeps a task episode's message in a later turn (control)", () => {
-    const first = add(taskEpisode(), "turn-1", [user(taskPrompt(TASK))]);
+    const first = add(taskEpisode(), "turn-1", [user(taskPrompt("2026-12-05", TASK))]);
     expect(add(first, "turn-2", [user("Now send it")]).words).toEqual(["Now send it"]);
   });
 
@@ -505,7 +505,7 @@ describe("EPI-5: Zaki's own first message is not his words", () => {
 
   it("appendTurn records no quote when catch-up records a task's turn 2 before turn 1", () => {
     const second = add(taskEpisode(), "turn-2", [user("follow-up")]);
-    const both = add(second, "turn-1", [user(taskPrompt(TASK)), reply("ok")]);
+    const both = add(second, "turn-1", [user(taskPrompt("2026-12-05", TASK)), reply("ok")]);
     expect(renderEpisode(both)).not.toContain("QUOTE-CANARY");
   });
 });

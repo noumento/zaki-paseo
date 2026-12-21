@@ -12,7 +12,7 @@ import { cardSummary } from "./sort-session";
 import { BEHIND_GRACE_MS, nextReadLine, soonest, withoutPaths } from "./status-labels";
 import type { DotTone } from "./ui/look";
 import { plural } from "./ui/plural";
-import { ago, deviceOffset, type Offset } from "./ui/time";
+import { ago, deviceOffset, type Offset, taskAge } from "./ui/time";
 
 /** Today's state and action words (UI-2). */
 export const TODAY_WORDS = {
@@ -180,7 +180,7 @@ export function rowView(row: TodayTodoRow | TodaySessionRow | TodayAskRow, secti
       : row.agentId !== null
         ? { kind: "open-chat", label: sectionId === "ready-to-review" ? TODAY_WORDS.review : TODAY_WORDS.openChat, agentId: row.agentId }
         : null;
-  return { key: row.taskId, title: row.title, why: row.why, meta: row.source + " · " + ago(row.created, now), mark, due: dueChip(row.due, today), action };
+  return { key: row.taskId, title: row.title, why: row.why, meta: row.source + " · " + taskAge(row, now, today), mark, due: dueChip(row.due, today), action };
 }
 
 function section(

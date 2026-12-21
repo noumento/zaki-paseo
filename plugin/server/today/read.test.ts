@@ -158,6 +158,36 @@ describe("UI-4: what each row carries", () => {
     const { read } = classifyToday(inputs({ tasks: [task(1, { due: due(TODAY) })] }));
     expect(read.needsYou.rows.map((row) => ("why" in row ? row.why : "ask"))).toEqual([null]);
   });
+
+  // BT-6b/T-0290 (UI-27): a row carries its task's asked date when it has one, and no asked key when it has none.
+  it("a row carries the task's asked date when it has one and no asked key when it has none", () => {
+    const tasks = [task(1, { due: due(TODAY), asked: "2026-12-03" }), task(2, { due: due(TODAY) }), inProgress(3, "agent-3", { asked: "2026-11-28" })];
+    const { read } = classifyToday(inputs({ tasks, agents: [agent("agent-3", 3, { status: "running" })] }));
+    const rows = [...read.needsYou.rows, ...read.zakiOnIt.rows].map((row) => ("taskId" in row ? [row.taskId, "asked" in row, row.asked] : ["ask"]));
+    expect([rows, todayReadRpc.output.safeParse(read).success]).toEqual([
+      [
+        [id(1), true, "2026-12-03"],
+        [id(2), false, undefined],
+        [id(3), true, "2026-11-28"],
+      ],
+      true,
+    ]);
+  });
+
+  it("the output schema refuses a row whose asked date is not a calendar date, and accepts one that is or none", () => {
+    const { read } = classifyToday(inputs({ tasks: [task(1, { due: due(TODAY) })] }));
+    const withAsked = (asked: unknown) => todayReadRpc.output.safeParse({ ...read, needsYou: { ...read.needsYou, rows: read.needsYou.rows.map((row) => ({ ...row, asked })) } }).success;
+    const [row] = read.needsYou.rows;
+    expect([
+      withAsked("2026-12-03"),
+      todayReadRpc.output.safeParse({ ...read, needsYou: { ...read.needsYou, rows: [row] } }).success,
+      withAsked("3 Dec"),
+      withAsked("2026-12-03T00:00:00.000Z"),
+      withAsked("2026-13-01"),
+      withAsked(""),
+      withAsked(null),
+    ]).toEqual([true, true, false, false, false, false, false]);
+  });
 });
 
 /** One fixture holding every kind at once; its counts are written out by hand below. */

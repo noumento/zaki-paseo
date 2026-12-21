@@ -34,6 +34,7 @@ import {
   cardPresses,
   CHECKING_STATE,
   KEEP_RUNNING_LINE,
+  kindsPart,
   lastReadLine,
   learningLine,
   type LearningRead,
@@ -1622,5 +1623,43 @@ describe("Learn now's answer (DRM-1, R3: never the server's text)", () => {
   });
   it("no Learn now line says a pipeline word", () => {
     expect(CASES.flatMap(([, answer]) => pipelineWords(learnNowLine(answer)))).toEqual([]);
+  });
+});
+
+describe("a read's counts by kind on the connector's row (UI-28)", () => {
+  const TEAMS_AND_MAIL = { kinds: [{ kind: "Teams message", count: 22 }, { kind: "email", count: 16 }], other: 0 };
+  const counted = latest(record("notion", { kindCounts: TEAMS_AND_MAIL }));
+  const notionRow = (l: LatestRun) => toolRows(input({ list: list({ switchedOn: [NOTION] }), latest: new Map([["notion", l]]) }), NOW, OFFSET)[0];
+
+  it("lastReadLine adds the counts by kind, largest first, when the record has them", () => {
+    expect(lastReadLine(counted, NOW)).toBe("Last read 2 h ago: 38 items (Teams message 22, email 16).");
+  });
+
+  it("toolRows adds the counts by kind to the collapsed line and the opened line when the record has them", () => {
+    const tool = notionRow(counted);
+    expect([tool.line, tool.detail[0]]).toEqual(["Read 2 h ago · 38 items (Teams message 22, email 16)", "Read today at 12:00: 38 items (Teams message 22, email 16)."]);
+  });
+
+  it("kindsPart shows one kept kind in brackets, and other last, when the record kept a kind", () => {
+    expect([
+      kindsPart({ kindCounts: { kinds: [{ kind: "email", count: 5 }], other: 0 } }),
+      kindsPart({ kindCounts: { kinds: [{ kind: "email", count: 3 }], other: 2 } }),
+      kindsPart({ kindCounts: { kinds: [{ kind: "file", count: 4 }, { kind: "email", count: 1 }], other: 9 } }),
+    ]).toEqual([" (email 5)", " (email 3, other 2)", " (file 4, email 1, other 9)"]);
+  });
+
+  it("kindsPart is empty when the record has no counts or kept no kind", () => {
+    expect([kindsPart({}), kindsPart({ kindCounts: { kinds: [], other: 38 } }), kindsPart({ kindCounts: { kinds: [], other: 0 } })]).toEqual(["", "", ""]);
+  });
+
+  it("the row reads exactly as before counts when the record kept no kind", () => {
+    const onlyOther = latest(record("notion", { kindCounts: { kinds: [], other: 38 } }));
+    const tool = notionRow(onlyOther);
+    expect([lastReadLine(onlyOther, NOW), tool.line, tool.detail[0]]).toEqual(["Last read 2 h ago: 38 items.", "Read 2 h ago · 38 items", "Read today at 12:00: 38 items."]);
+  });
+
+  it("the row reads exactly as before counts when the record has none", () => {
+    const tool = notionRow(NOTION_OK);
+    expect([lastReadLine(NOTION_OK, NOW), tool.line, tool.detail[0]]).toEqual(["Last read 2 h ago: 38 items.", "Read 2 h ago · 38 items", "Read today at 12:00: 38 items."]);
   });
 });

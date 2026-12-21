@@ -338,6 +338,7 @@ export async function finishRun(deps: RunsStoreDeps, input: FinishRunInput): Pro
     secretsRemoved: redaction.removed + (ending.secretsRemovedBefore ?? 0),
     ...(status === "capped" ? { cappedDates: ending.cappedDates } : {}),
     ...(skippedPages.length > 0 ? { skippedPages } : {}),
+    ...(count !== null ? { kindCounts: count.kinds } : {}),
   });
   await writeRecord(deps, runsDir, record);
   await ensureLogLine(deps, record);

@@ -604,6 +604,13 @@ describe("the compact Tasks tab (T-0152)", () => {
     ["an open suggested project", "todo", { proposed_project: "p-00000000000a" }, UTC, "To do · Suggested: Cairo lease"],
     ["a project not in the list", "todo", { project: "gone" }, UTC, "To do · gone"],
     ["no state word and nothing else", null, {}, UTC, ""],
+    // BT-6b/T-0290 (UI-27): the asked words follow the state; with no asked date the line is as it was, with no age.
+    ["an asked date two days back, a due date and a project", "needs-you", { asked: "2026-12-04", due: { date: "2026-12-10", wording: "soon" }, project: "fund-nine" }, UTC, "Needs you · Asked 4 Dec · Due 10 Dec · Fund Nine"],
+    ["an asked date today", "todo", { asked: "2026-12-06" }, UTC, "To do · Asked today"],
+    ["an asked date in another year", "todo", { asked: "2025-12-05" }, UTC, "To do · Asked 5 Dec 2025"],
+    ["an asked date that is today thirteen hours west of UTC, where UTC is a day ahead", "todo", { asked: "2026-12-05" }, (): number => -780, "To do · Asked today"],
+    ["an asked date and no state word", null, { asked: "2026-12-05" }, UTC, "Asked yesterday"],
+    ["no asked date: no age, the line unchanged", "todo", { due: { date: "2026-12-10", wording: "soon" } }, UTC, "To do · Due 10 Dec"],
   ] as const)("previewModel's meta line for %s (UI-5, UI-19)", (_arm, state, over, offset, meta) => {
     expect(previewModel(task("t-000000000001", "todo", over as Partial<Task>), state, PROJECTS, PROPOSALS, NAMES, NOW, offset).meta).toBe(meta);
   });

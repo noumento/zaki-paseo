@@ -27,7 +27,7 @@ export type TodayRefusalReason = keyof typeof TODAY_REFUSALS;
 const todayRefusal = <R extends TodayRefusalReason>(reason: R) =>
   z.strictObject({ ok: z.literal(false), reason: z.literal(reason), message: z.literal(TODAY_REFUSALS[reason]) });
 
-/** What a task row shows (UI-4): its title, a one-line why, its source, its age (from created) and its due date. */
+/** What a task row shows (UI-4, UI-27): its title, a one-line why, its source, its asked date or age (from created) and its due date. */
 const taskRowShape = {
   taskId: taskIdSchema,
   title: z.string(),
@@ -35,8 +35,10 @@ const taskRowShape = {
   why: z.string().nullable(),
   /** The label of the task's first source: its connector's label, or the source id when no switched-on connector gives it. */
   source: z.string(),
-  /** When the task was made; the screen shows its age. */
+  /** When the task was made; the screen shows its age when the task has no asked date. */
   created: z.iso.datetime(),
+  /** UI-27 (BT-6b/T-0290): the task's asked date (TSK-14), a calendar date; absent when the task has none. */
+  asked: z.iso.date().optional(),
   due: z.iso.date().nullable(),
 };
 
