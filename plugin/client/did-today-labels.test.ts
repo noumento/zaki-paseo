@@ -97,6 +97,14 @@ describe("didTodayModel words each thing Zaki did today (UI-21)", () => {
   });
 });
 
+// BT-6c/T-0298 (PPL-2): research notes are a run of the source "web".
+describe("didTodayModel names the web (PPL-2)", () => {
+  it("didTodayModel says the web, and still says a tool for a source it does not know", () => {
+    const at = "2026-12-07T16:00:00.000Z";
+    expect(didTodayModel(ok([read("web", "succeeded", at, 3), read("web2", "succeeded", at, 3)]), NAMES, PLUS_2).rows.map((row) => row.text)).toEqual(["Read 3 items from the web.", "Read 3 items from a tool."]);
+  });
+});
+
 describe("todayOffset sends the offset in force at his local midnight (UI-21)", () => {
   it("todayOffset answers the offset at midnight, not the one now, on the day the clocks go forward at 01:00 UTC", () => {
     const london = (at: Date) => (at.getTime() >= Date.parse("2026-03-29T01:00:00.000Z") ? 60 : 0);

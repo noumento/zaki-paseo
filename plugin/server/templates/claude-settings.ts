@@ -183,7 +183,7 @@ const settings = {
     allow: [
       ...NOTION_READ_TOOLS.map(notionTool),
       // Ignored while Claude Code has never trusted the folder. Since T-0126 (SRC-12) gather sessions start
-      // outside the Zaki folder and run under server/work-folder.ts's deny-only settings, not this file.
+      // outside the Zaki folder and run under server/work-folder.ts's settings, not this file.
       "Edit(/sources/**)",
       // Connector tools are deferred in Paseo sessions and load through ToolSearch.
       "ToolSearch",

@@ -651,7 +651,7 @@ describe("today-labels", () => {
       ]).toEqual(["Could not reach the Zaki plugin: ENOENT a file on this computer", "Could not reach the Zaki plugin: a folder on this computer"]);
     });
 
-    it("Today's view puts YOUR BRAIN in a 300-wide column beside the briefing and its foot is grey words with a dot that open the status page, not an accent button (source pin, UI-12, UI-19)", () => {
+    it("Today's view puts YOUR BRAIN in a 372-wide column beside the briefing and its foot is grey words with a dot that open the status page, not an accent button (source pin, UI-12, UI-19)", () => {
       const lines = (text: string) => "\n" + text.split("\n").map((line) => line.trim()).join("\n") + "\n";
       const count = (text: string, block: string) => lines(text).split("\n" + block + "\n").length - 1;
       const view = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "today-view.tsx"), "utf8");
@@ -672,7 +672,7 @@ describe("today-labels", () => {
       // Matcher control: a pinned line is found as a whole trimmed line, and not inside a longer one.
       const columnLine = "<Column width={BRAIN_COLUMN_WIDTH}>";
       const control = [pinned.includes(columnLine) ? count("  <Column width={BRAIN_COLUMN_WIDTH}>\n", columnLine) : -1, count("<Column width={BRAIN_COLUMN_WIDTH}> x\n", columnLine)];
-      expect([control, pinned.map((block) => count(view, block) > 0), view.split('variant="quiet"').length - 1, view.split("BRAIN_COLUMN_WIDTH = 300;").length - 1, count(view, "{brain}")]).toEqual([
+      expect([control, pinned.map((block) => count(view, block) > 0), view.split('variant="quiet"').length - 1, view.split("BRAIN_COLUMN_WIDTH = 372;").length - 1, count(view, "{brain}")]).toEqual([
         [1, 0],
         pinned.map(() => true),
         0,

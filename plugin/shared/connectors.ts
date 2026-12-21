@@ -36,16 +36,19 @@ export function parseFullToolName(name: string): { server: string; tool: string 
 }
 export const fullToolNameSchema = z.string().refine((name) => parseFullToolName(name) !== null);
 
+/** The source id of the web research notes (PPL-2). No connector may have it. */
+export const WEB_SOURCE = "web";
+
 /**
  * SRC-2: the part after claude_ai_, in lower case, each run of underscores turned into one hyphen. Null
- * unless it passes SOURCE_ID_PATTERN, does not end in a hyphen, and is neither pages (PG-6) nor a Windows
- * device name.
+ * unless it passes SOURCE_ID_PATTERN, does not end in a hyphen, and is neither pages (PG-6), web (PPL-2) nor a
+ * Windows device name.
  */
 export function sourceIdFor(server: string): string | null {
   if (!SERVER_NAME_PATTERN.test(server)) return null;
   const id = server.slice(SERVER_PREFIX.length).toLowerCase().replace(/_+/g, "-");
   if (!SOURCE_ID_PATTERN.test(id) || id.endsWith("-")) return null;
-  if (id === "pages" || WINDOWS_RESERVED_NAMES.includes(id.toUpperCase())) return null;
+  if (id === "pages" || id === WEB_SOURCE || WINDOWS_RESERVED_NAMES.includes(id.toUpperCase())) return null;
   return id;
 }
 
@@ -121,15 +124,36 @@ export const RULING_ANSWERS = ["allow", "never"] as const;
 export const rulingSchema = z.strictObject({ tool: fullToolNameSchema, answer: z.enum(RULING_ANSWERS), at: z.iso.datetime() });
 export type Ruling = z.infer<typeof rulingSchema>;
 
-export const ASK_JOBS = ["gather", "onboarding"] as const;
-export const connectorAskSchema = z.strictObject({
-  tool: fullToolNameSchema,
-  server: serverNameSchema,
-  job: z.enum(ASK_JOBS),
-  at: z.iso.datetime(),
-  description: askDescriptionSchema.nullable(),
-});
+export const ASK_JOBS = ["gather", "onboarding", "calendar", "prep"] as const;
+export type AskJob = (typeof ASK_JOBS)[number];
+/**
+ * One question: `job` is the job that raised it first, `alsoJobs` every later one, written only when there is one
+ * (BT-6c/T-0307). A plugin from before that ticket refuses a file that holds `alsoJobs`.
+ */
+export const connectorAskSchema = z
+  .strictObject({
+    tool: fullToolNameSchema,
+    server: serverNameSchema,
+    job: z.enum(ASK_JOBS),
+    alsoJobs: z.array(z.enum(ASK_JOBS)).min(1).optional(),
+    at: z.iso.datetime(),
+    description: askDescriptionSchema.nullable(),
+  })
+  .refine((ask) => !hasDuplicate(askJobs(ask)));
 export type ConnectorAsk = z.infer<typeof connectorAskSchema>;
+
+/** SRC-8: every job that raised the question, the first one first. */
+export function askJobs(ask: { job: AskJob; alsoJobs?: AskJob[] }): AskJob[] {
+  return [ask.job, ...(ask.alsoJobs ?? [])];
+}
+
+/**
+ * SRC-8: whether an open question holds its connector's gathers, for the scheduler and the screen alike: a gather or
+ * an onboarding raised it. One that only a calendar pull or a meeting prep raised does not (BT-6c/T-0295, ruling Q1).
+ */
+export function holdsGathers(ask: ConnectorAsk): boolean {
+  return askJobs(ask).some((job) => job === "gather" || job === "onboarding");
+}
 
 const hasDuplicate = (values: readonly string[]) => new Set(values).size !== values.length;
 const shortName = (tool: string) => parseFullToolName(tool)?.tool ?? "";

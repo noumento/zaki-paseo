@@ -12,6 +12,8 @@
 import path from "node:path";
 import type { z } from "zod";
 import {
+  type AskJob,
+  askJobs,
   ASKS_FILE,
   type ConnectorAsk,
   connectorAsksFileSchema,
@@ -301,12 +303,13 @@ export function setRuling(
 export type RecordAskResult = { ok: true; recorded: boolean } | { ok: false; reason: "bad-name" | "changing-tool" | "asks-unreadable" | "full" | "unwritable" };
 
 /**
- * SRC-8, for the gather and onboarding runners: records one ask. A changing tool never becomes an ask; a tool
- * already asked adds nothing. Reads and writes only the asks file, never the connectors file.
+ * SRC-8: records one ask for the job that met the tool. A changing tool never becomes an ask. A tool already asked
+ * stays one ask, and a job that had not raised it is added to it (BT-6c/T-0307). Reads and writes only the asks
+ * file, never the connectors file.
  */
 export function recordAsk(
   zakiFolder: string,
-  ask: { tool: string; job: "gather" | "onboarding"; description?: string | null },
+  ask: { tool: string; job: AskJob; description?: string | null },
   deps: ConnectorsStoreDeps = nodeConnectorsDeps,
 ): Promise<RecordAskResult> {
   return withConnectorsLock(async (): Promise<RecordAskResult> => {
@@ -316,10 +319,12 @@ export function recordAsk(
     const read = await readAsksFile(zakiFolder, deps.fs);
     if (read.status === "unreadable") return { ok: false, reason: "asks-unreadable" };
     const asks = read.status === "valid" ? read.value.asks : [];
-    if (asks.some((pending) => pending.tool === ask.tool)) return { ok: true, recorded: false };
-    const entry: ConnectorAsk = { tool: ask.tool, server: name.server, job: ask.job, at: deps.now().toISOString(), description: cleanAskDescription(ask.description) };
+    const open = asks.find((pending) => pending.tool === ask.tool);
+    if (open !== undefined && askJobs(open).includes(ask.job)) return { ok: true, recorded: false };
+    const added: ConnectorAsk = { tool: ask.tool, server: name.server, job: ask.job, at: deps.now().toISOString(), description: cleanAskDescription(ask.description) };
+    const next = open === undefined ? [...asks, added] : asks.map((pending) => (pending === open ? { ...open, alsoJobs: [...(open.alsoJobs ?? []), ask.job] } : pending));
     try {
-      await writeAsksFile(zakiFolder, { schema: 1, asks: [...asks, entry] }, deps);
+      await writeAsksFile(zakiFolder, { schema: 1, asks: next }, deps);
     } catch (error) {
       return { ok: false, reason: writeRefusal(error) };
     }

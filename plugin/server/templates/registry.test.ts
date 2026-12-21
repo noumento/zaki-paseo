@@ -8,6 +8,8 @@ import { CORRECTIONS_BODY } from "./corrections";
 import { TRIAGE_RULES_BODY } from "./triage-rules";
 import { ONBOARDING_SKILL_BODY } from "./onboarding-skill";
 import { LEARNING_SKILL_BODY } from "./learning-skill";
+import { CALENDAR_SKILL_BODY } from "./calendar-skill";
+import { PREP_SKILL_BODY } from "./prep-skill";
 import { WORK_FOLDER } from "../../shared/tasks";
 import { DEFAULT_TYPE_IDS } from "../ontology/read";
 import { codeSpan, ontologyBody } from "./ontology";
@@ -34,6 +36,8 @@ describe("template registry", () => {
       "know-how/triage-rules.md",
       ".claude/skills/onboarding/SKILL.md",
       ".claude/skills/learning/SKILL.md",
+      ".claude/skills/calendar/SKILL.md",
+      ".claude/skills/prep/SKILL.md",
     ]);
   });
 
@@ -48,16 +52,18 @@ describe("template registry", () => {
       ["know-how/corrections.md", 1],
       ["wiki/more.md", 1],
       ["wiki/duplicates.md", 1],
-      [".claude/skills/compile/SKILL.md", 10],
+      [".claude/skills/compile/SKILL.md", 11],
       [".claude/skills/brain-search/SKILL.md", 4],
       ["know-how/triage-rules.md", 1],
       [".claude/skills/onboarding/SKILL.md", 3],
       [".claude/skills/learning/SKILL.md", 6],
+      [".claude/skills/calendar/SKILL.md", 1],
+      [".claude/skills/prep/SKILL.md", 1],
     ]);
   });
 
   it.each([
-    [".claude/skills/compile/SKILL.md", COMPILE_SKILL_BODY, 10],
+    [".claude/skills/compile/SKILL.md", COMPILE_SKILL_BODY, 11],
     [".claude/skills/brain-search/SKILL.md", BRAIN_SEARCH_SKILL_BODY, 4],
     ["know-how/corrections.md", CORRECTIONS_BODY, 1],
     ["wiki/more.md", INDEX_OVERFLOW_BODY, 1],
@@ -65,6 +71,8 @@ describe("template registry", () => {
     ["know-how/triage-rules.md", TRIAGE_RULES_BODY, 1],
     [".claude/skills/onboarding/SKILL.md", ONBOARDING_SKILL_BODY, 3],
     [".claude/skills/learning/SKILL.md", LEARNING_SKILL_BODY, 6],
+    [".claude/skills/calendar/SKILL.md", CALENDAR_SKILL_BODY, 1],
+    [".claude/skills/prep/SKILL.md", PREP_SKILL_BODY, 1],
   ])("template %s carries its module's body under the version marker", (p, body, version) => {
     const entry = TEMPLATES.files.find((f) => f.path === p);
     expect(body.length).toBeGreaterThan(50);
@@ -89,7 +97,7 @@ describe("template registry", () => {
     },
   );
 
-  it.each([[".claude/skills/gather/SKILL.md"], [".claude/skills/compile/SKILL.md"], [".claude/skills/brain-search/SKILL.md"], [".claude/skills/onboarding/SKILL.md"], [".claude/skills/learning/SKILL.md"]])(
+  it.each([[".claude/skills/gather/SKILL.md"], [".claude/skills/compile/SKILL.md"], [".claude/skills/brain-search/SKILL.md"], [".claude/skills/onboarding/SKILL.md"], [".claude/skills/learning/SKILL.md"], [".claude/skills/calendar/SKILL.md"], [".claude/skills/prep/SKILL.md"]])(
     "the skill %s opens its frontmatter on its first line so Claude Code can read its name",
     (p) => {
       expect(TEMPLATES.files.find((f) => f.path === p)?.content.split("\n")[0]).toBe("---");

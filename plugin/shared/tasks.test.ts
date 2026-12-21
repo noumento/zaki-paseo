@@ -12,6 +12,8 @@ import {
   taskIdSchema,
   taskSchema,
   taskSourceSchema,
+  type MeetingLink,
+  meetingLinkSchema,
   taskTypeOf,
   WORK_FOLDER,
 } from "./tasks";
@@ -525,5 +527,66 @@ describe("TSK-14: a task's asked date in its file", () => {
 
   it("taskSchema refuses an asked date that is not an ISO date, and takes one that is (control)", () => {
     expect([taskSchema.safeParse({ ...ASKED, asked: "28 Nov 2026" }).success, taskSchema.safeParse(ASKED).success]).toEqual([false, true]);
+  });
+});
+
+// BT-6c/T-0294 (TSK-16): a task's meeting link. Optional, after asked, written only when it has a value; the one
+// thing that lets a task have no source note.
+const MEETING: MeetingLink = { connector: "outlook", event: "AAMkAD=_evt-1", occurrence: "2026-12-22", date: "2026-12-22", title: "Budget review" };
+const FROM_MEETING: Task = { ...MINIMAL, sources: [], meeting: MEETING };
+
+describe("TSK-16: a task's meeting link in its file", () => {
+  it("parseTaskFile reads back a task with a meeting and no source", () => {
+    expect(parseTaskFile(serializeTask(FROM_MEETING))).toEqual({ ok: true, task: FROM_MEETING });
+  });
+
+  it("taskSchema refuses a task with neither a source nor a meeting, and takes one with either or both", () => {
+    const { meeting: _meeting, ...neither } = FROM_MEETING;
+    expect([neither, FROM_MEETING, MINIMAL, { ...MINIMAL, meeting: MEETING }].map((task) => taskSchema.safeParse(task).success)).toEqual([false, true, true, true]);
+  });
+
+  it("taskSchema still refuses an eleventh source when the task has a meeting", () => {
+    const sources = Array.from({ length: 11 }, () => MINIMAL.sources[0]);
+    expect([taskSchema.safeParse({ ...FROM_MEETING, sources }).success, taskSchema.safeParse({ ...FROM_MEETING, sources: sources.slice(1) }).success]).toEqual([false, true]);
+  });
+
+  it("serializeTask writes meeting after asked, as the last frontmatter key", () => {
+    const lines = serializeTask({ ...ASKED, meeting: MEETING }).split("\n");
+    expect(lines.slice(lines.indexOf("---", 1) - 2, lines.indexOf("---", 1) + 1)).toEqual([
+      'asked: "2026-11-28"',
+      'meeting: {"connector":"outlook","event":"AAMkAD=_evt-1","occurrence":"2026-12-22","date":"2026-12-22","title":"Budget review"}',
+      "---",
+    ]);
+  });
+
+  it("a task file written before TSK-16 parses with no meeting and serializes back byte for byte", () => {
+    const before = PRE_TSK14_FILE.replace('started: "2026-12-14T11:00:00.000Z"\n', 'started: "2026-12-14T11:00:00.000Z"\nasked: "2026-11-28"\n');
+    const parsed = parseTaskFile(before);
+    expect([before.includes("asked"), parsed.ok, parsed.ok && "meeting" in parsed.task, parsed.ok && serializeTask(parsed.task) === before]).toEqual([true, true, false, true]);
+  });
+
+  it("parseTaskFile refuses a file with no source and no meeting", () => {
+    const text = serializeTask(FROM_MEETING);
+    expect(parseTaskFile(text.replace(/\nmeeting: .*/, ""))).toEqual({ ok: false, code: "invalid" });
+  });
+
+  it.each([
+    ["a connector that is not a source id", { connector: "../x" }],
+    ["an empty event id", { event: "" }],
+    ["an event id with a space", { event: "evt 1" }],
+    ["an event id over 1024 characters", { event: "e".repeat(1025) }],
+    ["an occurrence that is a time", { occurrence: "2026-12-22T09:00:00.000Z" }],
+    ["a date that does not exist", { date: "2026-02-30" }],
+    ["a title with a line break", { title: "Budget\nreview" }],
+    ["a title that reverses the text after it", { title: "Budget \u202ereview" }],
+    ["a title over 300 characters", { title: "t".repeat(301) }],
+    ["an unknown key", { extra: 1 }],
+  ])("meetingLinkSchema refuses %s", (_, change) => {
+    expect(meetingLinkSchema.safeParse({ ...MEETING, ...change }).success).toBe(false);
+  });
+
+  it("meetingLinkSchema takes a link at every cap, one with no title and one with no occurrence (control)", () => {
+    const links = [{ ...MEETING, event: "e".repeat(1024), title: "t".repeat(300) }, { ...MEETING, title: "" }, { ...MEETING, occurrence: null }];
+    expect(links.map((link) => meetingLinkSchema.safeParse(link).success)).toEqual([true, true, true]);
   });
 });

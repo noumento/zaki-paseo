@@ -401,8 +401,8 @@ export function SortView(props: {
         />
       ) : null;
   } else {
-    const source = task.sources[0];
-    const canOpen = sourceTarget(source.link).kind !== "none";
+    const source = task.sources.at(0);
+    const canOpen = source !== undefined && sourceTarget(source.link).kind !== "none";
     const now = new Date();
     const parts = sourceParts(task, names);
     const due = dueWords(task.due, now);
@@ -423,7 +423,7 @@ export function SortView(props: {
           </Text>
           {task.brief !== "" ? <Text style={styles.text}>{task.brief}</Text> : null}
           <View style={styles.quote}>
-            <Text style={styles.text}>{source.quote}</Text>
+            {source !== undefined ? <Text style={styles.text}>{source.quote}</Text> : null}
             <View style={styles.attribution}>
               <Text style={styles.meta}>{quoteAttribution(parts) + (canOpen ? " ·" : "")}</Text>
               {canOpen ? (

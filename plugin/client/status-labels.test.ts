@@ -415,6 +415,43 @@ describe("the cards that need him (UI-20, SRC-8, SRC-9)", () => {
     ]);
   });
 
+  describe("a question that holds no gather says nothing is paused (SRC-8, T-0307)", () => {
+    const docsAsk = (...alsoJobs: ("prep" | "gather")[]) => ({ ...ask(DOCS_READ, DOCS), job: "calendar" as const, alsoJobs });
+    const page = (...jobs: ("prep" | "gather")[]) => input({ list: list({ switchedOn: [NOTION, DOCS], open: [docsAsk(...jobs)] }), latest: new Map([["notion", NOTION_OK], ["claude-docs", DOCS_FAILED]]) });
+
+    it("the question's card says reading is paused only when a gather raised it too", () => {
+      const lines = (...jobs: ("prep" | "gather")[]) => attentionCards(page(...jobs)).flatMap((card) => (card.kind === "ask" ? [card.lines.length, card.lines.at(-1)] : []));
+      expect([lines("prep"), lines("prep", "gather")]).toEqual([
+        [1, "Zaki, while reading your calendar and preparing a meeting, wants to use Claude Docs's read."],
+        [2, "Reading Claude Docs on its schedule is paused until you answer."],
+      ]);
+    });
+
+    it("a tool's failed read keeps its own card unless the question holds its gathers", () => {
+      const kinds = (...jobs: ("prep" | "gather")[]) => attentionCards(page(...jobs)).map((card) => card.kind);
+      expect([kinds("prep"), kinds("prep", "gather")]).toEqual([["ask", "failing"], ["ask"]]);
+    });
+
+    it("the tool's row says it is paused only when the question holds its gathers", () => {
+      const row = (...jobs: ("prep" | "gather")[]) => {
+        const docs = toolRows(page(...jobs), NOW, OFFSET).find((candidate) => candidate.key === DOCS);
+        return [docs?.line, docs?.tone, docs?.detail.some((line) => line.startsWith("Until you answer"))];
+      };
+      expect([row("prep"), row("prep", "gather")]).toEqual([["Couldn't read · see above", "danger", false], ["Paused: waiting for your OK above", "warning", true]]);
+    });
+
+    it.each([[["calendar", "gather"]], [["gather", "calendar"]]] as const)("of two questions on one tool, from %j, only the gather's card says paused, and the tool's row does (T-0307)", (jobs) => {
+      const open = jobs.map((job) => ({ ...ask(job === "gather" ? DOCS_SEARCH : DOCS_READ, DOCS), job }));
+      const both = { ...page(), list: list({ switchedOn: [DOCS], open }) };
+      const paused = attentionCards(both).map((card) => [card.key, card.lines.length]);
+      expect([Object.fromEntries(paused), toolRows(both, NOW, OFFSET)[0].line]).toEqual([{ [DOCS_READ]: 1, [DOCS_SEARCH]: 2 }, "Paused: waiting for your OK above"]);
+    });
+
+    it("the state line still says the tool needs her OK", () => {
+      expect(statusTopModel(page("prep"), NOW, OFFSET).state.text).toContain("Claude Docs needs your OK");
+    });
+  });
+
   it("the page says a failing tool's failure once, on its card in fixed words, and never the server's reason (T-0168)", () => {
     const model = statusTopModel(input({ latest: new Map([["notion", NOTION_OK], ["claude-docs", DOCS_FAILED]]) }), NOW, OFFSET);
     expect([JSON.stringify(model).split(DOCS_LINE).length - 1, JSON.stringify(model).split(DOCS_REASON).length - 1]).toEqual([1, 0]);

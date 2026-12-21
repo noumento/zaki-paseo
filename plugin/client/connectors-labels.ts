@@ -11,7 +11,7 @@ import {
   type ConnectorsSwitchOutput,
   FOUND_UNREADABLE,
 } from "../shared/connectors-rpc";
-import { type ConnectorAsk, connectorLabel, parseFullToolName, sourceIdFor } from "../shared/connectors";
+import { type AskJob, ASK_JOBS, askJobs, type ConnectorAsk, connectorLabel, holdsGathers, parseFullToolName, sourceIdFor } from "../shared/connectors";
 import { gatherSourceInputSchema } from "../shared/gather-rpc";
 import { startRefusalLine } from "./failure-lines";
 import { ago, type Offset } from "./ui/time";
@@ -36,7 +36,7 @@ export const SETTINGS_INVALID_LINE = "The Zaki settings could not be read, so yo
 export const FIND_NONE_LINE = "Press Find my connectors to list the connectors your Claude account offers.";
 
 // BT-5d/T-0169 (UI-2): the kinds-of-page job by what it does on screen.
-const JOB_NAMES: Record<ConnectorAsk["job"], string> = { gather: "Zaki", onboarding: "Zaki, while suggesting kinds of page," };
+const JOB_DOING: Record<Exclude<AskJob, "gather">, string> = { onboarding: "suggesting kinds of page", calendar: "reading your calendar", prep: "preparing a meeting" };
 
 export interface RuleRequest {
   tool: string;
@@ -58,9 +58,21 @@ export function toolShortName(tool: string): string {
   return parseFullToolName(tool)?.tool ?? tool;
 }
 
-/** SRC-9: "{job} wants to use {Connector}'s {tool}". */
+/** "A", "A and B", "A, B and C". */
+export function names(items: readonly string[]): string {
+  return items.length < 2 ? items.join("") : items.slice(0, -1).join(", ") + " and " + items[items.length - 1];
+}
+
+/** What Zaki was doing when it met the tool, naming every job in ASK_JOBS order; a gather alone needs no words (T-0307). */
+function askingWords(ask: ConnectorAsk): string {
+  const jobs = ASK_JOBS.filter((job) => askJobs(ask).includes(job));
+  if (jobs.length === 1 && jobs[0] === "gather") return "Zaki";
+  return "Zaki, while " + names(jobs.map((job) => (job === "gather" ? "reading " + displayName(ask.server) : JOB_DOING[job]))) + ",";
+}
+
+/** SRC-9: "{Zaki and what it was doing} wants to use {Connector}'s {tool}". */
 export function cardSentence(ask: ConnectorAsk): string {
-  return JOB_NAMES[ask.job] + " wants to use " + displayName(ask.server) + "'s " + toolShortName(ask.tool);
+  return askingWords(ask) + " wants to use " + displayName(ask.server) + "'s " + toolShortName(ask.tool);
 }
 
 export interface AskCard {
@@ -174,10 +186,10 @@ export function rulingGroups(list: ConnectorsList | null): RulingGroup[] {
   return [...groups.values()];
 }
 
-/** SRC-8: the sentence on a panel whose connector has an open ask; null otherwise. */
+/** SRC-8: the sentence on a panel whose connector has an open ask that holds its gathers; null otherwise. */
 export function waitingLine(server: string, list: ConnectorsList | null): string | null {
   const asks = readableAsks(list);
-  if (asks === null || !asks.open.some((ask) => ask.server === server)) return null;
+  if (asks === null || !asks.open.some((ask) => ask.server === server && holdsGathers(ask))) return null;
   return "Waiting for your answer above. Until you answer, Zaki won't read " + displayName(server) + " on its schedule. Read now still works.";
 }
 

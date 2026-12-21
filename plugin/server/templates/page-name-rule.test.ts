@@ -20,14 +20,15 @@ import { COMPILE_SKILL_BODY } from "./compile-skill";
 // that bullet gave back version 7's hash, 9ee89213d4ec915e2b36da5ef781397d9a2f4db2e9e5495b1cef67cf542e5d60. Re-pinned by BT-6/T-0282
 // for skill version 9, which changes only example names: version 8's body with the T-0282 name map applied.
 // Re-pinned by BT-6b/T-0287 for skill version 10: version 9's body (fd54c086…) with T-0287's edits applied, pinned by equality in compile-skill.test.ts.
-const SKILL_SHA256_AT_BASE = "66a4ac5c5a90e09c39284cf504dcf4d4d7520d58b9440275ac293e5765d8abb5";
+// Re-pinned by BT-6c/T-0299 for skill version 11: version 10's body (66a4ac5c…) with the web note rule and step 3's pointer to it added.
+const SKILL_SHA256_AT_BASE = "160e202cf1978f10eeb0234d813f6be40326ace65add6c1c0ebf5718845fe469";
 
 describe("the page-name rule has one definition", () => {
   it("the template's PAGE_NAME_RULE equals the shared rule the judge uses", () => {
     expect(TEMPLATE_RULE).toBe(SHARED_RULE);
   });
 
-  it("the compile skill's bytes equal those pinned for skill version 10", () => {
+  it("the compile skill's bytes equal those pinned for skill version 11", () => {
     expect(createHash("sha256").update(COMPILE_SKILL_BODY, "utf8").digest("hex")).toBe(SKILL_SHA256_AT_BASE);
   });
 

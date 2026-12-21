@@ -89,6 +89,24 @@ describe("ask cards (SRC-9)", () => {
     expect(cardSentence(ask(NOTION_SEARCH, NOTION, { job: "onboarding" }))).toEqual("Zaki, while suggesting kinds of page, wants to use Notion's notion-search");
   });
 
+  it("cardSentence names what Zaki is doing when the calendar pull or a meeting prep asked (BT-6c/T-0294)", () => {
+    expect([cardSentence(ask(NOTION_SEARCH, NOTION, { job: "calendar" })), cardSentence(ask(NOTION_SEARCH, NOTION, { job: "prep" }))]).toEqual([
+      "Zaki, while reading your calendar, wants to use Notion's notion-search",
+      "Zaki, while preparing a meeting, wants to use Notion's notion-search",
+    ]);
+  });
+
+  it.each([
+    [["calendar", "gather"], "Zaki, while reading Notion and reading your calendar, wants to use Notion's notion-search"],
+    [["gather", "calendar"], "Zaki, while reading Notion and reading your calendar, wants to use Notion's notion-search"],
+    [["prep", "calendar"], "Zaki, while reading your calendar and preparing a meeting, wants to use Notion's notion-search"],
+    [["prep", "calendar", "gather"], "Zaki, while reading Notion, reading your calendar and preparing a meeting, wants to use Notion's notion-search"],
+    [["prep", "calendar", "onboarding", "gather"], "Zaki, while reading Notion, suggesting kinds of page, reading your calendar and preparing a meeting, wants to use Notion's notion-search"],
+  ] as const)("one card names every job when %j asked, in one order whoever asked first (T-0307)", ([job, ...alsoJobs], sentence) => {
+    const cards = askCards(list({ switchedOn: [NOTION], open: [ask(NOTION_SEARCH, NOTION, { job, alsoJobs: [...alsoJobs] })] }));
+    expect(cards.map((card) => card.sentence)).toEqual([sentence]);
+  });
+
   it("askCards binds each card's buttons to its own ask's full tool name when two connectors ask", () => {
     const cards = askCards(list({ switchedOn: [NOTION, DOCS], open: [ask(NOTION_SEARCH, NOTION), ask(DOCS_READ, DOCS)] }));
     expect(cards).toEqual([
@@ -186,6 +204,17 @@ describe("source panels (SRC-8, SRC-2)", () => {
 
   it("waitingLine names the connector when it has an open ask", () => {
     expect(waitingLine(DOCS, list({ switchedOn: [NOTION, DOCS], open: [ask(DOCS_READ, DOCS)] }))).toEqual(WAITING_DOCS);
+  });
+
+  it("waitingLine is null for a question only the calendar and a prep raised, and back once a gather raised it too (T-0307)", () => {
+    const line = (...alsoJobs: ("prep" | "gather")[]) => waitingLine(DOCS, list({ switchedOn: [DOCS], open: [ask(DOCS_READ, DOCS, { job: "calendar", alsoJobs })] }));
+    expect([line("prep"), line("prep", "gather")]).toEqual([null, WAITING_DOCS]);
+  });
+
+  it("waitingLine shows when either of two questions on the connector holds its gathers, in either order (T-0307)", () => {
+    const open = [ask(DOCS_READ, DOCS, { job: "calendar" }), ask("mcp__claude_ai_Claude_Docs__search", DOCS)];
+    const line = (asks: ConnectorAsk[]) => waitingLine(DOCS, list({ switchedOn: [DOCS], open: asks }));
+    expect([line(open), line([...open].reverse())]).toEqual([WAITING_DOCS, WAITING_DOCS]);
   });
 
   it("waitingLine is null for a connector without an ask when another connector has one", () => {

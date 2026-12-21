@@ -50,6 +50,11 @@ describe("TSK-7: the rule line's template", () => {
     expect(formatRuleLine(task, "other", null, NOW)).toBe(`2026-12-04 — other — task "Send Sam the signed invoice" — from unknown — source gmail — no note`);
   });
 
+  it("formatRuleLine names the meeting's calendar and an unknown sender when a meeting's task has no source (TSK-16)", () => {
+    const task: Task = { ...TASK, sources: [], meeting: { connector: "outlook", event: "evt-1", occurrence: null, date: "2026-12-22", title: "Budget review" } };
+    expect(formatRuleLine(task, "other", null, NOW)).toBe(`2026-12-04 — other — task "Send Sam the signed invoice" — from unknown — source outlook — no note`);
+  });
+
   it("formatRuleLine writes no note for a note that is only spaces and line breaks", () => {
     expect(formatRuleLine(TASK, "other", " \n\t ", NOW)).toBe(`2026-12-04 — other — task "Send Sam the signed invoice" — from "Sam Example" — source gmail — no note`);
   });

@@ -11,12 +11,10 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { MODEL_CHOICES, type ModelId, type ZakiSettings, zakiSettings } from "../shared/settings";
-import { LEARN_FROM_WORK, LEARNING_MODEL, PREPARE_RUNS_PER_DAY, prepareRunsOptions } from "./settings-labels";
+import { withCalendarInterval, withPrepModel, withWebLookup } from "./settings-draft";
+import { CALENDAR_INTERVAL, intervalOptions, LEARN_FROM_WORK, LEARNING_MODEL, PREP_MODEL, PREPARE_RUNS_PER_DAY, prepareRunsOptions, WEB_LOOKUP } from "./settings-labels";
 
-const INTERVAL_OPTIONS = Array.from({ length: 24 }, (_, index) => {
-  const hours = index + 1;
-  return { value: String(hours), label: hours === 1 ? "Every hour" : "Every " + hours + " hours" };
-});
+const INTERVAL_OPTIONS = intervalOptions();
 
 const PREPARE_RUNS_OPTIONS = prepareRunsOptions();
 
@@ -98,6 +96,26 @@ export function ZakiSettingsScreen(_props: PluginSurfaceProps) {
           value={String(draft.prepareRunsPerDay)}
           options={PREPARE_RUNS_OPTIONS}
           onValueChange={(value) => setDraft({ ...draft, prepareRunsPerDay: Number(value) })}
+        />
+        <SettingsSelect
+          label={CALENDAR_INTERVAL.label}
+          hint={CALENDAR_INTERVAL.hint}
+          value={String(draft.calendarIntervalHours)}
+          options={INTERVAL_OPTIONS}
+          onValueChange={(value) => setDraft(withCalendarInterval(draft, value))}
+        />
+        <SettingsSelect
+          label={PREP_MODEL.label}
+          hint={PREP_MODEL.hint}
+          value={draft.models.prep}
+          options={MODEL_OPTIONS}
+          onValueChange={(prep) => setDraft(withPrepModel(draft, prep))}
+        />
+        <SettingsSwitch
+          label={WEB_LOOKUP.label}
+          hint={WEB_LOOKUP.hint}
+          value={draft.webLookup}
+          onValueChange={(webLookup) => setDraft(withWebLookup(draft, webLookup))}
         />
         <SettingsAction
           label="Save changes"

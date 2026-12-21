@@ -17,7 +17,9 @@ import { CORRECTIONS_BODY, CORRECTIONS_PATH, CORRECTIONS_VERSION } from "./corre
 import { GATHER_SKILL_BODY, GATHER_SKILL_PATH, GATHER_SKILL_VERSION } from "./gather-skill";
 import { LOG_MD_BODY } from "./log-md";
 import { ONBOARDING_SKILL_BODY, ONBOARDING_SKILL_PATH, ONBOARDING_SKILL_VERSION } from "./onboarding-skill";
+import { CALENDAR_SKILL_BODY, CALENDAR_SKILL_PATH, CALENDAR_SKILL_VERSION } from "./calendar-skill";
 import { LEARNING_SKILL_BODY, LEARNING_SKILL_PATH, LEARNING_SKILL_VERSION } from "./learning-skill";
+import { PREP_SKILL_BODY, PREP_SKILL_PATH, PREP_SKILL_VERSION } from "./prep-skill";
 import { TRIAGE_RULES_BODY, TRIAGE_RULES_PATH, TRIAGE_RULES_VERSION } from "./triage-rules";
 import { WORK_FOLDER } from "../../shared/tasks";
 import { GENERAL_SLUG, GENERAL_TITLE, OVERVIEW_PAGE, overviewPageText, PAGES_FOLDER, PROJECT_FILE, PROJECTS_FOLDER, serializeProjectFile } from "../../shared/projects";
@@ -174,6 +176,10 @@ export const TEMPLATES: TemplateRegistry = {
     file(ONBOARDING_SKILL_PATH, ONBOARDING_SKILL_VERSION, ONBOARDING_SKILL_BODY),
     // DRM-2, DRM-5 (BT-5g/T-0206): the learning skill; the learning guardrail checks it byte for byte.
     file(LEARNING_SKILL_PATH, LEARNING_SKILL_VERSION, LEARNING_SKILL_BODY),
+    // CAL-1 (BT-6c/T-0295): the calendar skill; the calendar guardrail checks it byte for byte.
+    file(CALENDAR_SKILL_PATH, CALENDAR_SKILL_VERSION, CALENDAR_SKILL_BODY),
+    // MTG-2 (BT-6c/T-0300): the meeting prep skill; the prep guardrail checks it byte for byte.
+    file(PREP_SKILL_PATH, PREP_SKILL_VERSION, PREP_SKILL_BODY),
   ],
   seeds: [
     {

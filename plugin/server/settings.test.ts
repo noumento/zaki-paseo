@@ -19,11 +19,11 @@ describe("readZakiSettings (SET-2)", () => {
     expect([first, second]).toEqual([
       {
         ok: true,
-        settings: { folder: "", gatherIntervalHours: 3, models: { gather: "claude/claude-haiku-5-5", compile: "claude/claude-sonnet-5-5", learning: "claude/claude-sonnet-5-5" }, sources: ["notion"], learnFromWork: true , prepareRunsPerDay: 2 },
+        settings: { folder: "", gatherIntervalHours: 3, models: { gather: "claude/claude-haiku-5-5", compile: "claude/claude-sonnet-5-5", learning: "claude/claude-sonnet-5-5", prep: "claude/claude-sonnet-5-5" }, sources: ["notion"], learnFromWork: true , prepareRunsPerDay: 2, calendarIntervalHours: 3, webLookup: true },
       },
       {
         ok: true,
-        settings: { folder: "/tmp/elsewhere", gatherIntervalHours: 7, models: { gather: "claude/claude-sonnet-5-5", compile: "claude/claude-opus-5-5", learning: "claude/claude-sonnet-5-5" }, sources: [], learnFromWork: true , prepareRunsPerDay: 2 },
+        settings: { folder: "/tmp/elsewhere", gatherIntervalHours: 7, models: { gather: "claude/claude-sonnet-5-5", compile: "claude/claude-opus-5-5", learning: "claude/claude-sonnet-5-5", prep: "claude/claude-sonnet-5-5" }, sources: [], learnFromWork: true , prepareRunsPerDay: 2, calendarIntervalHours: 3, webLookup: true },
       },
     ]);
   });
@@ -46,10 +46,12 @@ describe("readZakiSettings (SET-2)", () => {
         values: {
           folder: "/",
           gatherIntervalHours: 0,
-          models: { gather: "claude/claude-haiku-5-5", compile: "claude/claude-sonnet-5-5", learning: "claude/claude-sonnet-5-5" },
+          models: { gather: "claude/claude-haiku-5-5", compile: "claude/claude-sonnet-5-5", learning: "claude/claude-sonnet-5-5", prep: "claude/claude-sonnet-5-5" },
           sources: ["notion"],
           learnFromWork: true,
           prepareRunsPerDay: 2,
+          calendarIntervalHours: 3,
+          webLookup: true,
         },
       }),
     };
@@ -72,10 +74,12 @@ describe("readZakiSettings of a document BT-1 saved (SET-5)", () => {
       settings: {
         folder: "/Users/someone/Elsewhere",
         gatherIntervalHours: 5,
-        models: { gather: "claude/claude-opus-5-5", compile: "claude/claude-sonnet-5-5", learning: "claude/claude-sonnet-5-5" },
+        models: { gather: "claude/claude-opus-5-5", compile: "claude/claude-sonnet-5-5", learning: "claude/claude-sonnet-5-5", prep: "claude/claude-sonnet-5-5" },
         sources: [],
         learnFromWork: true,
         prepareRunsPerDay: 2,
+        calendarIntervalHours: 3,
+        webLookup: true,
       },
     });
   });
@@ -114,10 +118,12 @@ describe("readZakiSettings and Learn from my work (EPI-1, EPI-7)", () => {
       settings: {
         folder: "/Users/someone/Elsewhere",
         gatherIntervalHours: 5,
-        models: { gather: "claude/claude-opus-5-5", compile: "claude/claude-fable-5-2", learning: "claude/claude-sonnet-5-5" },
+        models: { gather: "claude/claude-opus-5-5", compile: "claude/claude-fable-5-2", learning: "claude/claude-sonnet-5-5", prep: "claude/claude-sonnet-5-5" },
         sources: [],
         learnFromWork: true,
         prepareRunsPerDay: 2,
+        calendarIntervalHours: 3,
+        webLookup: true,
       },
     });
   });
@@ -129,6 +135,6 @@ describe("server registration", () => {
     contribute(server);
     expect(server.registeredSettings.map((definition) => definition.id)).toEqual(["zaki"]);
     expect(server.registeredSettings[0]).toBe(zakiSettings);
-    expect([...server.handlers.keys()]).toEqual(["setup.status", "setup.run", "notes.read", "notes.list", "brain.pages.list", "brain.page.read", "brain.duplicates.read", "brain.health", "brain.types.list", "brain.page.mentions", "brain.folder.open", "gather.start", "gather.latest-run", "compile.start", "compile.latest-run", "onboarding.start", "onboarding.status", "onboarding.suggestions.list", "onboarding.suggestions.accept", "onboarding.suggestions.skip", "connectors.list", "connectors.switch", "connectors.rule", "connectors.find.start", "connectors.find.status", "schedule.state", "tasks.list", "tasks.move", "tasks.next-step", "tasks.reject", "tasks.undo", "tasks.start", "tasks.waiting", "tasks.set-project", "projects.list", "projects.create", "projects.rename", "projects.archive", "projects.unarchive", "pages.tree", "pages.read", "pages.create", "pages.rename", "pages.move", "pages.mkdir", "pages.delete", "pages.check", "pages.linked-from", "proposals.list", "proposals.accept", "proposals.dismiss", "projects.open", "today.read", "brain.page.correct", "first-run.step", "runs.today", "episodes.list", "episodes.read", "episodes.forget", "learning.start", "learning.latest-run", "task-types.proposals.list", "task-types.proposals.accept", "task-types.proposals.skip", "task-types.list", "task-types.read", "task-types.set-status", "task-types.make-top-level", "task-types.set-trust", "task-types.page.correct", "learning.me.read", "learning.me.confirm", "learning.me.later", "learning.me.add", "learning.me.remove", "episodes.remove", "style.read", "style.person.read", "style.line.correct", "skills.turn-off", "skills.use-version", "skills.read", "skills.allow-drafts", "skills.cards.list", "skills.approve", "skills.cards.not-yet", "skills.cards.never", "interview.due", "interview.start", "trust.cards.list", "trust.cards.accept", "trust.cards.dismiss"]);
+    expect([...server.handlers.keys()]).toEqual(["setup.status", "setup.run", "notes.read", "notes.list", "brain.pages.list", "brain.page.read", "brain.duplicates.read", "brain.health", "brain.types.list", "brain.page.mentions", "brain.folder.open", "gather.start", "gather.latest-run", "compile.start", "compile.latest-run", "onboarding.start", "onboarding.status", "onboarding.suggestions.list", "onboarding.suggestions.accept", "onboarding.suggestions.skip", "connectors.list", "connectors.switch", "connectors.rule", "connectors.find.start", "connectors.find.status", "schedule.state", "tasks.list", "tasks.move", "tasks.next-step", "tasks.reject", "tasks.undo", "tasks.start", "tasks.waiting", "tasks.set-project", "projects.list", "projects.create", "projects.rename", "projects.archive", "projects.unarchive", "pages.tree", "pages.read", "pages.create", "pages.rename", "pages.move", "pages.mkdir", "pages.delete", "pages.check", "pages.linked-from", "proposals.list", "proposals.accept", "proposals.dismiss", "projects.open", "today.read", "brain.page.correct", "first-run.step", "runs.today", "episodes.list", "episodes.read", "episodes.forget", "learning.start", "learning.latest-run", "task-types.proposals.list", "task-types.proposals.accept", "task-types.proposals.skip", "task-types.list", "task-types.read", "task-types.set-status", "task-types.make-top-level", "task-types.set-trust", "task-types.page.correct", "learning.me.read", "learning.me.confirm", "learning.me.later", "learning.me.add", "learning.me.remove", "episodes.remove", "style.read", "style.person.read", "style.line.correct", "skills.turn-off", "skills.use-version", "skills.read", "skills.allow-drafts", "skills.cards.list", "skills.approve", "skills.cards.not-yet", "skills.cards.never", "interview.due", "interview.start", "trust.cards.list", "trust.cards.accept", "trust.cards.dismiss", "calendar.refresh", "calendar.day", "calendar.start-task"]);
   });
 });

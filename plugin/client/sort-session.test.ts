@@ -590,3 +590,15 @@ describe("sort session: columns (UI-19)", () => {
     ]).toEqual([true, [], [true, true, false], false, false, true, true, true, true, true]);
   });
 });
+
+describe("sourceParts of a meeting's task with no source (TSK-16)", () => {
+  const meeting = { connector: "outlook", event: "evt-1", occurrence: null, date: "2026-12-22", title: "Budget review" };
+
+  it("sourceParts names the meeting's connector and no author, by the connector's name when it has one", () => {
+    const suggestion = task(1, "triage", { sources: [], meeting });
+    expect([sourceParts(suggestion, { outlook: "Outlook" }), sourceParts(suggestion, {})]).toEqual([
+      { tool: "Outlook", author: null },
+      { tool: "outlook", author: null },
+    ]);
+  });
+});

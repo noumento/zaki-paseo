@@ -113,7 +113,7 @@ export function shownChip(chip: ChipId, counts: Record<ChipId, number | null>): 
  * A row's state: today.read's state for a to-do or in-progress task; a to-do task in no section is To do; an
  * in-progress task in no section, or while the states are unknown, has none (no word is shown for it).
  */
-export function rowState(task: Task, states: TaskStates | null): RowState | null {
+export function rowState(task: Pick<Task, "id" | "status">, states: TaskStates | null): RowState | null {
   switch (task.status) {
     case "triage":
       return "new";

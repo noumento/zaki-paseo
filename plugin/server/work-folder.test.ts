@@ -11,8 +11,10 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CLAUDE_SETTINGS_BODY, SHARED_DENY_RULES } from "./templates/claude-settings";
 import { GATHER_SKILL_PATH } from "./templates/gather-skill";
+import { CALENDAR_SKILL_PATH } from "./templates/calendar-skill";
 import { ONBOARDING_SKILL_PATH } from "./templates/onboarding-skill";
 import { LEARNING_SKILL_PATH } from "./templates/learning-skill";
+import { PREP_SKILL_PATH } from "./templates/prep-skill";
 import { TEMPLATES, type TemplateRegistry } from "./templates/registry";
 import {
   appDataFor,
@@ -20,14 +22,20 @@ import {
   inWorkFolderQueue,
   prepareDryRunFolder,
   preparePrepareFolder,
+  prepareResearchFolder,
   prepareRunFolderFor,
   prepareWorkFolder,
+  RESEARCH_SETTINGS_BODY,
+  researchRunFolderFor,
   workFilesFor,
   workFolderChangedMessage,
   workFolderFor,
   NO_MCP_WORK_SETTINGS_BODY,
+  PREP_WORK_SETTINGS_BODY,
   WORK_JOBS,
-  WORK_SETTINGS_BODY,
+  CONNECTOR_WORK_SETTINGS_BODY,
+  FIND_WORK_SETTINGS_BODY,
+  CALENDAR_WORK_SETTINGS_BODY,
   type PrepareDryRunFolderInput,
   type PreparePrepareFolderInput,
   type PrepareWorkFolderInput,
@@ -36,7 +44,7 @@ import {
 } from "./work-folder";
 
 const posixIt = it.runIf(process.platform !== "win32");
-const JOBS: readonly WorkJob[] = ["gather", "onboarding", "find-connectors", "learning", "prepare"];
+const JOBS: readonly WorkJob[] = ["gather", "onboarding", "find-connectors", "learning", "prepare", "research", "calendar", "prep"];
 const SETTINGS = ".claude/settings.json";
 
 let root: string;
@@ -80,6 +88,12 @@ const EXPECTED_LISTING: Record<WorkJob, string[]> = {
   learning: [".claude", ".claude/settings.json", ".claude/skills", ".claude/skills/learning", ".claude/skills/learning/SKILL.md"],
   // BT-5i/T-0261 (TRU-5): the prepare job's settings only; each run gets its own folder (preparePrepareFolder).
   prepare: [".claude", ".claude/settings.json"],
+  // BT-6c/T-0298 (PPL-2): the research job's settings only; each run gets its own folder (prepareResearchFolder).
+  research: [".claude", ".claude/settings.json"],
+  // BT-6c/T-0295 (CAL-1): the calendar pull's own skill.
+  calendar: [".claude", ".claude/settings.json", ".claude/skills", ".claude/skills/calendar", ".claude/skills/calendar/SKILL.md"],
+  // BT-6c/T-0300 (MTG-2): the meeting prep's own skill and settings.
+  prep: [".claude", ".claude/settings.json", ".claude/skills", ".claude/skills/prep", ".claude/skills/prep/SKILL.md"],
 };
 
 describe("where the working folder is (SRC-12)", () => {
@@ -100,6 +114,38 @@ describe("where the working folder is (SRC-12)", () => {
       const digest = createHash("sha256").update(JSON.stringify(workFilesFor(job)), "utf8").digest("hex").slice(0, 12);
       expect(workFolderFor("/data", job)).toBe(path.join("/data", "zaki-paseo", "sessions", `${job}-${digest}`));
     }
+  });
+
+  // BT-6c/T-0295 (rt1 S3): sessions of one job that must not read each other's files get a folder each.
+  it("workFolderFor puts a part between the job and the hash, and a job without one keeps its name", () => {
+    const plain = path.basename(workFolderFor("/data", "calendar"));
+    expect([path.basename(workFolderFor("/data", "calendar", TEMPLATES, "alpha-mail")), /^calendar-[0-9a-f]{12}$/.test(plain)]).toEqual([plain.replace("calendar-", "calendar-alpha-mail-"), true]);
+  });
+
+  // Pinned to show that `part` changed no existing name. The name holds a hash of the gather's files, so a ticket that changes
+  // the gather skill or the shared deny rules pins the new one here. BT-6c/T-0308 changed the gather's settings, so the
+  // gather starts in a fresh folder; the name was gather-397cf10b7746 at base commit 27e271a.
+  it("the gather's folder has the name its files give it since BT-6c/T-0308", () => {
+    expect(path.basename(workFolderFor("/data", "gather"))).toBe("gather-796f18a44841");
+  });
+
+  it("a part of 64 characters, the longest allowed, is prepared", async () => {
+    expect(await prepare({ job: "calendar", part: "a".repeat(64) })).toEqual({ ok: true, folder: workFolderFor(appData, "calendar", TEMPLATES, "a".repeat(64)) });
+  });
+
+  it("two parts of one job are prepared in two folders with the same files", async () => {
+    const [alpha, beta] = [await prepare({ job: "calendar", part: "alpha" }), await prepare({ job: "calendar", part: "beta" })];
+    if (!alpha.ok || !beta.ok) throw new Error("not made");
+    expect([alpha.folder === workFolderFor(appData, "calendar", TEMPLATES, "alpha"), beta.folder === alpha.folder, await readFile(fileIn(beta.folder, SETTINGS), "utf8")]).toEqual([true, false, CALENDAR_WORK_SETTINGS_BODY]);
+  });
+
+  it.each(["", "..", "a/b", "a\\b", "Alpha", "a_b", "a.b", "a b", "a\n", "é", "a".repeat(65)])("a part that is not 1 to 64 plain lower-case letters, digits and hyphens is refused and makes nothing: %j", async (part) => {
+    const made = await prepare({ job: "calendar", part });
+    let named = "threw";
+    try {
+      named = workFolderFor("/data", "calendar", TEMPLATES, part);
+    } catch {}
+    expect([made, named, existsSync(path.join(appData, "zaki-paseo"))]).toEqual([{ ok: false, message: "Gather did not start: its work folder's name is not valid." }, "threw", false]);
   });
 
   it("workFolderFor changes for gather and not for onboarding when only the gather skill's bytes change", () => {
@@ -128,20 +174,33 @@ describe("the learning run's working folder (BT-5g/T-0206, DRM-2)", () => {
 });
 
 describe("what the working folder holds (SRC-12, FLD-9)", () => {
-  it("workFilesFor gives each job the deny-only settings and only its own skill, byte for byte the registry's", () => {
+  it("workFilesFor gives each job its own settings and only its own skill, byte for byte the registry's", () => {
     expect(JOBS.map((job) => workFilesFor(job))).toEqual([
-      [{ path: SETTINGS, content: WORK_SETTINGS_BODY }, { path: GATHER_SKILL_PATH, content: templateOf(GATHER_SKILL_PATH) }],
-      [{ path: SETTINGS, content: WORK_SETTINGS_BODY }, { path: ONBOARDING_SKILL_PATH, content: templateOf(ONBOARDING_SKILL_PATH) }],
-      [{ path: SETTINGS, content: WORK_SETTINGS_BODY }],
+      [{ path: SETTINGS, content: CONNECTOR_WORK_SETTINGS_BODY }, { path: GATHER_SKILL_PATH, content: templateOf(GATHER_SKILL_PATH) }],
+      [{ path: SETTINGS, content: CONNECTOR_WORK_SETTINGS_BODY }, { path: ONBOARDING_SKILL_PATH, content: templateOf(ONBOARDING_SKILL_PATH) }],
+      [{ path: SETTINGS, content: FIND_WORK_SETTINGS_BODY }],
       [{ path: SETTINGS, content: NO_MCP_WORK_SETTINGS_BODY }, { path: LEARNING_SKILL_PATH, content: templateOf(LEARNING_SKILL_PATH) }],
       [{ path: SETTINGS, content: NO_MCP_WORK_SETTINGS_BODY }],
+      [{ path: SETTINGS, content: RESEARCH_SETTINGS_BODY }],
+      [{ path: SETTINGS, content: CALENDAR_WORK_SETTINGS_BODY }, { path: CALENDAR_SKILL_PATH, content: templateOf(CALENDAR_SKILL_PATH) }],
+      [{ path: SETTINGS, content: PREP_WORK_SETTINGS_BODY }, { path: PREP_SKILL_PATH, content: templateOf(PREP_SKILL_PATH) }],
     ]);
   });
 
-  it("WORK_SETTINGS_BODY holds the Zaki folder's deny list and no allow rule at all", () => {
+  it("the gather and onboarding settings start from the Zaki folder's deny list, have no allow rule at all, and ask for every other MCP tool (BT-6c/T-0308)", () => {
     const zakiDeny = (JSON.parse(CLAUDE_SETTINGS_BODY) as { permissions: { deny: string[] } }).permissions.deny;
-    expect(JSON.parse(WORK_SETTINGS_BODY)).toEqual({ permissions: { deny: zakiDeny } });
-    expect([WORK_SETTINGS_BODY.endsWith("}\n"), zakiDeny.length > 0, zakiDeny]).toEqual([true, true, [...SHARED_DENY_RULES]]);
+    expect(JSON.parse(CONNECTOR_WORK_SETTINGS_BODY)).toEqual({
+      permissions: { deny: [...zakiDeny, "mcp__paseo__*", ...RESOURCE_TOOLS, ...UNUSED_TYPED, "Glob", "Grep"], ask: ["mcp__*"] },
+      autoMemoryEnabled: false,
+    });
+    expect([CONNECTOR_WORK_SETTINGS_BODY.endsWith("}\n"), zakiDeny.length > 0, zakiDeny]).toEqual([true, true, [...SHARED_DENY_RULES]]);
+  });
+
+  it("the find's settings also deny the skill tool and McpTaskCheck, and have no allow rule at all (BT-6c/T-0308)", () => {
+    expect(JSON.parse(FIND_WORK_SETTINGS_BODY)).toEqual({
+      permissions: { deny: [...SHARED_DENY_RULES, "mcp__paseo__*", ...RESOURCE_TOOLS, ...UNUSED_TYPED, "Glob", "Grep", "Skill", "McpTaskCheck"], ask: ["mcp__*"] },
+      autoMemoryEnabled: false,
+    });
   });
 });
 
@@ -152,7 +211,7 @@ const mcpDenies = (body: string) => (JSON.parse(body) as { permissions: { deny: 
 
 describe("which jobs deny every MCP tool (BT-5i/T-0266: TRU-5, DRM-2, LRN-3)", () => {
   /** Every job, by hand: the rule's count in its work folder's settings. Gather and onboarding read through his connectors. */
-  const MCP_DENIES: Record<string, number> = { gather: 0, onboarding: 0, "find-connectors": 0, learning: 1, prepare: 1 };
+  const MCP_DENIES: Record<string, number> = { gather: 0, onboarding: 0, "find-connectors": 0, learning: 1, prepare: 1, research: 1, calendar: 0, prep: 0 };
 
   it("each job in WORK_JOBS declares its rule, and its settings hold the mcp__* deny exactly as declared", () => {
     expect([
@@ -162,11 +221,28 @@ describe("which jobs deny every MCP tool (BT-5i/T-0266: TRU-5, DRM-2, LRN-3)", (
   });
 
   it("the learning run's settings are the shared deny rules, the mcp__* deny and the three resource tools, with no allow rule at all", () => {
-    expect(JSON.parse(workFilesFor("learning")[0].content)).toEqual({ permissions: { deny: [...SHARED_DENY_RULES, "mcp__*", ...RESOURCE_TOOLS] } });
+    expect(JSON.parse(workFilesFor("learning")[0].content)).toEqual({ permissions: { deny: [...SHARED_DENY_RULES, "mcp__*", ...RESOURCE_TOOLS, ...UNUSED_TYPED, "McpTaskCheck"] }, autoMemoryEnabled: false });
   });
 
   it("the prepare run's settings are the shared deny rules, the mcp__* deny and the three resource tools, with no allow rule at all (BT-5i/T-0261: TRU-5)", () => {
-    expect(JSON.parse(workFilesFor("prepare")[0].content)).toEqual({ permissions: { deny: [...SHARED_DENY_RULES, "mcp__*", ...RESOURCE_TOOLS] } });
+    expect(JSON.parse(workFilesFor("prepare")[0].content)).toEqual({ permissions: { deny: [...SHARED_DENY_RULES, "mcp__*", ...RESOURCE_TOOLS, ...UNUSED_TYPED, "McpTaskCheck"] }, autoMemoryEnabled: false });
+  });
+});
+
+// BT-6c/T-0295 (CAL-1; rulings Q3 and C5): the calendar pull reads through her connectors, so it cannot deny every MCP tool.
+describe("the calendar pull's settings (CAL-1)", () => {
+  it("are the shared deny rules, Paseo's own tools and the three resource tools denied, every other MCP tool always asked, and no allow rule", () => {
+    expect(JSON.parse(workFilesFor("calendar")[0].content)).toEqual({
+      permissions: { deny: [...SHARED_DENY_RULES, "mcp__paseo__*", ...RESOURCE_TOOLS, ...UNUSED_TYPED, "Glob", "Grep"], ask: ["mcp__*"] },
+      autoMemoryEnabled: false,
+    });
+  });
+});
+
+// BT-6c/T-0300 (MTG-2): a prep uses her connectors, so it cannot deny every MCP tool.
+describe("the meeting prep's settings (BT-6c/T-0300: MTG-2)", () => {
+  it("deny Paseo's own tools and the three resource tools, ask for every other MCP tool, allow nothing, and keep Claude Code's own memory off", () => {
+    expect(JSON.parse(workFilesFor("prep")[0].content)).toEqual({ permissions: { deny: [...SHARED_DENY_RULES, "mcp__paseo__*", ...RESOURCE_TOOLS, ...UNUSED_TYPED], ask: ["mcp__*"] }, autoMemoryEnabled: false });
   });
 });
 
@@ -174,6 +250,11 @@ describe("which jobs deny every MCP tool (BT-5i/T-0266: TRU-5, DRM-2, LRN-3)", (
 // no connector also denies each of them by name.
 /** The three resource tools, typed out here (not taken from the module under test). */
 const RESOURCE_TOOLS = ["ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool"];
+/** BT-6c/T-0308: the unused tools every job denies, in the order the settings write them, typed out here. */
+const UNUSED_TYPED = [
+  ...["LSP", "Agent", "Task", "Monitor", "Workflow", "Artifact", "SendUserFile"],
+  ...["CronCreate", "CronDelete", "CronList", "NotebookEdit", "ReportFindings", "SavePlugin", "ScheduleWakeup", "TaskStop"],
+];
 /** The four tools that reach out, typed out here. BT-5i/T-0273 (TRU-5): every job denies them, through the shared rules. */
 const OUTSIDE_REACH = ["ListAgents", "SendMessage", "RemoteTrigger", "PushNotification"];
 /** The seven tools: the resource tools, then the four that reach out. */
@@ -189,9 +270,9 @@ const EACH_ONCE = DENIED_TOOLS.map((tool) => [tool, 1]);
 
 describe("which jobs deny the MCP resource tools and the tools that reach out (BT-5i/T-0272, T-0273: TRU-5, GTH-5, DRM-2, LRN-3)", () => {
   /** Every job, by hand: the count of each resource tool in its settings. Gather, onboarding and the find use his connectors. */
-  const RESOURCE_DENIES: Record<string, number> = { gather: 0, onboarding: 0, "find-connectors": 0, learning: 1, prepare: 1 };
+  const RESOURCE_DENIES: Record<string, number> = { gather: 1, onboarding: 1, "find-connectors": 1, learning: 1, prepare: 1, research: 1, calendar: 1, prep: 1 };
   /** Every job, by hand: the count of each outside-reach tool in its settings (BT-5i/T-0273: every background job). */
-  const OUTSIDE_DENIES: Record<string, number> = { gather: 1, onboarding: 1, "find-connectors": 1, learning: 1, prepare: 1 };
+  const OUTSIDE_DENIES: Record<string, number> = { gather: 1, onboarding: 1, "find-connectors": 1, learning: 1, prepare: 1, research: 1, calendar: 1, prep: 1 };
 
   it("each job in WORK_JOBS denies each of the seven tools exactly as declared: the four that reach out once in every job", () => {
     expect([
@@ -212,15 +293,12 @@ describe("which jobs deny the MCP resource tools and the tools that reach out (B
     expect(toolDenies(NO_MCP_WORK_SETTINGS_BODY)).toEqual(EACH_ONCE);
   });
 
-  it("prepareWorkFolder writes gather settings that deny each of the four that reach out exactly once and no resource tool (GTH-5)", async () => {
+  it("prepareWorkFolder writes gather settings that deny each of the seven tools exactly once (GTH-5; resource tools since BT-6c/T-0308)", async () => {
     await prepare({ job: "gather" });
-    expect(toolDenies(await readFile(fileIn(workFolderFor(appData, "gather"), SETTINGS), "utf8"))).toEqual([
-      ...RESOURCE_TOOLS.map((tool) => [tool, 0]),
-      ...OUTSIDE_REACH.map((tool) => [tool, 1]),
-    ]);
+    expect(toolDenies(await readFile(fileIn(workFolderFor(appData, "gather"), SETTINGS), "utf8"))).toEqual(EACH_ONCE);
   });
 
-  it("the connector jobs' settings still leave every MCP tool and the Notion read tools undenied (GTH-5 control: connector access unchanged)", () => {
+  it("the connector jobs' settings deny no connector wholesale and not the Notion read tools; Paseo's own tools are the one wholesale deny (GTH-5 control; BT-6c/T-0308)", () => {
     const connectorJobs = ["gather", "onboarding", "find-connectors"] as const;
     const reads = ["mcp__claude_ai_Notion__notion-search", "mcp__claude_ai_Notion__notion-fetch"];
     expect(
@@ -228,7 +306,7 @@ describe("which jobs deny the MCP resource tools and the tools that reach out (B
         const deny = (JSON.parse(workFilesFor(job)[0].content) as { permissions: { deny: string[] } }).permissions.deny;
         return [job, deny.filter((rule) => rule === "mcp__*" || reads.includes(rule) || /^mcp__[^_]*\*|__\*$/.test(rule)), deny.length > 0];
       }),
-    ).toEqual(connectorJobs.map((job) => [job, [], true]));
+    ).toEqual(connectorJobs.map((job) => [job, ["mcp__paseo__*"], true]));
   });
 
   it("prepareWorkFolder writes learning settings that deny each of the seven tools exactly once (DRM-2)", async () => {
@@ -271,7 +349,7 @@ describe("prepareWorkFolder makes and checks the folder (SRC-12)", () => {
     await writeFile(settings, JSON.stringify({ permissions: { allow: [`Read(//${zaki}/**)`], deny: [] } }));
     await prepare();
     expect(JSON.parse(await readFile(settings, "utf8"))).not.toHaveProperty("permissions.allow");
-    expect(await readFile(settings, "utf8")).toBe(WORK_SETTINGS_BODY);
+    expect(await readFile(settings, "utf8")).toBe(CONNECTOR_WORK_SETTINGS_BODY);
   });
 
   it("prepareWorkFolder refuses when the file it wrote does not read back byte-equal", async () => {
@@ -778,5 +856,177 @@ describe("preparePrepareFolder makes a fresh folder per run with the input copie
       },
     };
     expect(await prepareRun({ fs: failing })).toEqual({ ok: false, message: `The prepare run did not start: Zaki could not make its work folder ${runFolder()} (EACCES).` });
+  });
+});
+
+// BT-6c/T-0298 (PPL-2; critical paths 4 and 5): the research job is the one job whose settings leave WebSearch in the
+// session. Every other body the plugin writes still denies it.
+describe("which jobs may search the web (PPL-2)", () => {
+  /** Every job, by hand: how many times its settings deny WebSearch. A new job adds its row here. */
+  const WEB_SEARCH_DENIES: Record<string, number> = { gather: 1, onboarding: 1, "find-connectors": 1, learning: 1, prepare: 1, research: 0, calendar: 1, prep: 1 };
+  const rulesOf = (body: string) => (JSON.parse(body) as { permissions: { allow?: string[]; deny: string[] } }).permissions;
+  const denies = (body: string, tool: string) => rulesOf(body).deny.filter((rule) => rule === tool).length;
+
+  it("only the research job's settings leave WebSearch in, and every job's deny WebFetch, Bash and PowerShell", () => {
+    expect([[...WORK_JOBS].sort(), WORK_JOBS.map((job) => [job, ...["WebSearch", "WebFetch", "Bash", "PowerShell"].map((tool) => denies(workFilesFor(job)[0].content, tool))])]).toEqual([
+      Object.keys(WEB_SEARCH_DENIES).sort(),
+      WORK_JOBS.map((job) => [job, WEB_SEARCH_DENIES[job], 1, 1, 1]),
+    ]);
+  });
+
+  it("the dry run's settings and the Zaki folder's own still deny WebSearch, and none allows it", () => {
+    expect([NO_MCP_WORK_SETTINGS_BODY, CLAUDE_SETTINGS_BODY].map((body) => [denies(body, "WebSearch"), (rulesOf(body).allow ?? []).includes("WebSearch")])).toEqual([
+      [1, false],
+      [1, false],
+    ]);
+  });
+
+  it("the research settings are the shared deny rules without WebSearch, every MCP, file and helper tool denied, every search, read and write asked, no allow rule, and nothing of hers loaded", () => {
+    expect(JSON.parse(RESEARCH_SETTINGS_BODY)).toEqual({
+      permissions: {
+        deny: [
+          ...SHARED_DENY_RULES.filter((rule) => rule !== "WebSearch"),
+          "mcp__*",
+          ...RESOURCE_TOOLS,
+          ...["Glob", "Grep", "LSP", "Skill", "Agent", "Task", "Monitor", "Workflow", "Artifact", "SendUserFile"],
+          ...["CronCreate", "CronDelete", "CronList", "McpTaskCheck", "NotebookEdit", "ReportFindings", "SavePlugin", "ScheduleWakeup", "TaskStop"],
+        ],
+        ask: ["WebSearch", "Read", "Edit", "Write"],
+        blockReadsOutsideWorkingDirectories: true,
+        blockWritesOutsideWorkingDirectories: true,
+      },
+      disableClaudeAiConnectors: true,
+      autoMemoryEnabled: false,
+      disableAllHooks: true,
+      claudeMdExcludes: ["**"],
+    });
+  });
+});
+
+// BT-6c/T-0308 (SRC-12, CAL-1, MTG-2): every background job keeps Claude Code's own memory off, so text other people
+// wrote cannot reach a later run through it, and is not offered tools it has no use for. Every table below is typed out
+// by hand, one row per job kind; its keys must equal WORK_JOBS, so a new job kind fails here until it is given a row.
+describe("every background job keeps no memory and is offered only the tools it uses (BT-6c/T-0308: SRC-12, CAL-1, MTG-2)", () => {
+  type Body = { permissions: { deny: string[]; ask?: string[] }; autoMemoryEnabled?: unknown };
+  const bodyOf = (job: WorkJob) => JSON.parse(workFilesFor(job)[0].content) as Body;
+  const DRY_RUN = JSON.parse(NO_MCP_WORK_SETTINGS_BODY) as Body;
+
+  /** The tools no background job uses. */
+  const BASE = ["LSP", "Agent", "Task", "Monitor", "Workflow", "Artifact", "SendUserFile", "CronCreate", "CronDelete", "CronList", "NotebookEdit", "ReportFindings", "SavePlugin", "ScheduleWakeup", "TaskStop"];
+  /** Every tool name this ticket decides per job. */
+  const DECIDED = [...BASE, "Glob", "Grep", "Skill", "McpTaskCheck"];
+  /** Each job's denies among DECIDED, by hand. */
+  const UNUSED_DENIES: Record<string, string[]> = {
+    gather: [...BASE, "Glob", "Grep"],
+    onboarding: [...BASE, "Glob", "Grep"],
+    "find-connectors": [...BASE, "Glob", "Grep", "Skill", "McpTaskCheck"],
+    learning: [...BASE, "McpTaskCheck"],
+    prepare: [...BASE, "McpTaskCheck"],
+    research: [...BASE, "Glob", "Grep", "Skill", "McpTaskCheck"],
+    calendar: [...BASE, "Glob", "Grep"],
+    prep: [...BASE],
+  };
+  /**
+   * The tools each job's judge approves or its session needs, by hand from the judges: Skill runs the job's skill,
+   * ToolSearch loads connector tools. McpTaskCheck stays with the four jobs that call connector tools (orchestrator's
+   * ruling): it may be what follows a slow connector call; not measured.
+   */
+  const USED: Record<string, string[]> = {
+    gather: ["Skill", "ToolSearch", "Read", "Write", "Edit", "MultiEdit", "McpTaskCheck"],
+    onboarding: ["Skill", "ToolSearch", "Read", "Write", "McpTaskCheck"],
+    "find-connectors": ["ToolSearch", "Read", "Write"],
+    learning: ["Skill", "Read", "Glob", "Grep", "Write"],
+    prepare: ["Skill", "Read", "Write", "Edit"],
+    research: ["WebSearch", "Read", "Edit", "Write"],
+    calendar: ["Skill", "ToolSearch", "Read", "Write", "Edit", "McpTaskCheck"],
+    prep: ["Skill", "ToolSearch", "Read", "Glob", "Grep", "Write", "McpTaskCheck"],
+  };
+  /** Each job's MCP rules, by hand: [denies mcp__*, denies mcp__paseo__*, asks mcp__*]. */
+  const MCP_RULES: Record<string, number[]> = {
+    gather: [0, 1, 1],
+    onboarding: [0, 1, 1],
+    "find-connectors": [0, 1, 1],
+    learning: [1, 0, 0],
+    prepare: [1, 0, 0],
+    research: [1, 0, 0],
+    calendar: [0, 1, 1],
+    prep: [0, 1, 1],
+  };
+  const count = (rules: readonly string[] | undefined, rule: string) => (rules ?? []).filter((each) => each === rule).length;
+  /** The deny rules that would take away a tool in `used`; a bare Read or Edit deny also refuses Write (measured, T-0298). */
+  const deniedUsed = (body: Body, used: readonly string[]) => body.permissions.deny.filter((rule) => used.includes(rule) || rule === "Read" || rule === "Edit");
+
+  it("the tables cover exactly the job kinds in WORK_JOBS", () => {
+    const sorted = [...JOBS].sort();
+    expect([[...WORK_JOBS].sort(), ...[UNUSED_DENIES, USED, MCP_RULES].map((table) => Object.keys(table).sort())]).toEqual([sorted, sorted, sorted, sorted]);
+  });
+
+  it("every job's settings, and the dry run's, turn Claude Code's own memory off", () => {
+    expect([WORK_JOBS.map((job) => [job, bodyOf(job).autoMemoryEnabled]), DRY_RUN.autoMemoryEnabled]).toEqual([WORK_JOBS.map((job) => [job, false]), false]);
+  });
+
+  it("every job denies exactly the unused tools declared for it, each once, and the dry run as learning", () => {
+    const decided = (body: Body) => body.permissions.deny.filter((rule) => DECIDED.includes(rule)).sort();
+    expect([WORK_JOBS.map((job) => [job, decided(bodyOf(job))]), decided(DRY_RUN)]).toEqual([
+      WORK_JOBS.map((job) => [job, [...UNUSED_DENIES[job]].sort()]),
+      [...UNUSED_DENIES.learning].sort(),
+    ]);
+  });
+
+  it("no job's settings deny a tool it uses, or Read or Edit bare, and the dry run keeps its skill, reads and write", () => {
+    expect([WORK_JOBS.map((job) => [job, deniedUsed(bodyOf(job), USED[job])]), deniedUsed(DRY_RUN, ["Skill", "Read", "Write"])]).toEqual([
+      WORK_JOBS.map((job) => [job, []]),
+      [],
+    ]);
+  });
+
+  it("the check for a denied tool in use finds each offender and passes a path-scoped Edit (matcher control)", () => {
+    expect(deniedUsed({ permissions: { deny: ["Read", "Skill", "Edit", "Edit(/state/**)", "Glob"] } }, ["Skill"])).toEqual(["Read", "Skill", "Edit"]);
+  });
+
+  it("each job denies every MCP tool, or denies Paseo's own and asks for the rest, exactly as declared", () => {
+    expect(WORK_JOBS.map((job) => [job, [count(bodyOf(job).permissions.deny, "mcp__*"), count(bodyOf(job).permissions.deny, "mcp__paseo__*"), count(bodyOf(job).permissions.ask, "mcp__*")]])).toEqual(
+      WORK_JOBS.map((job) => [job, MCP_RULES[job]]),
+    );
+  });
+});
+
+// Measured live (Claude Code 2.1.354): a Read deny rule also refuses the Write of the result file, so no run can finish.
+describe("the research settings let the session write its result file (PPL-2)", () => {
+  it("no deny rule names Read or Write or is a bare Edit, and no tool is both denied and asked", () => {
+    const { deny, ask } = (JSON.parse(RESEARCH_SETTINGS_BODY) as { permissions: { deny: string[]; ask: string[] } }).permissions;
+    expect([deny.filter((rule) => /^(?:Read|Write)\b|^Edit$/.test(rule)), ask.filter((rule) => deny.includes(rule))]).toEqual([[], []]);
+  });
+});
+
+describe("prepareResearchFolder makes a fresh folder per run holding only the settings (PPL-2)", () => {
+  const RUN = "20261221T080000Z-00000001";
+  const make = (over: Partial<Parameters<typeof prepareResearchFolder>[0]> = {}) => prepareResearchFolder({ zakiFolder: zaki, appData, runId: RUN, log: (line) => void logs.push(line), ...over });
+  const runFolder = () => path.join(appData, "zaki-paseo", "research-runs", RUN);
+
+  it("prepareResearchFolder writes the research settings byte for byte and adds nothing to the Zaki folder", async () => {
+    const before = listing(zaki);
+    const result = await make();
+    expect([result, researchRunFolderFor(appData, RUN), listing(runFolder()), await readFile(fileIn(runFolder(), SETTINGS), "utf8"), listing(zaki)]).toEqual([
+      { ok: true, folder: runFolder(), realFolder: await realpath(runFolder()) },
+      runFolder(),
+      [".claude", ".claude/settings.json"],
+      RESEARCH_SETTINGS_BODY,
+      before,
+    ]);
+  });
+
+  it("prepareResearchFolder refuses a run folder that already exists", async () => {
+    await mkdir(runFolder(), { recursive: true });
+    expect(await make()).toEqual({ ok: false, message: `The people research did not start: its work folder ${runFolder()} already exists. Try again.` });
+  });
+
+  it("prepareResearchFolder refuses a run id that climbs, and makes nothing", async () => {
+    expect([await make({ runId: "../" + RUN }), existsSync(path.join(appData, "zaki-paseo"))]).toEqual([{ ok: false, message: "The people research did not start: its run id is not valid." }, false]);
+  });
+
+  it("prepareResearchFolder refuses, and makes nothing, when the app-data folder is inside the Zaki folder", async () => {
+    const inside = path.join(zaki, "AppData");
+    expect([(await make({ appData: inside })).ok, existsSync(inside)]).toEqual([false, false]);
   });
 });

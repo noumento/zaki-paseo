@@ -115,11 +115,15 @@ const notFound = (): InstallFolder => ({ ok: false, code: "no-entry", reason: NO
 const CREATED_FILES = [
   ".claude/settings.json",
   ".claude/skills/brain-search/SKILL.md",
+  // CAL-1 (BT-6c/T-0295): the calendar skill.
+  ".claude/skills/calendar/SKILL.md",
   ".claude/skills/compile/SKILL.md",
   ".claude/skills/gather/SKILL.md",
   // DRM-2 (BT-5g/T-0206): the learning skill.
   ".claude/skills/learning/SKILL.md",
   ".claude/skills/onboarding/SKILL.md",
+  // MTG-2 (BT-6c/T-0300): the meeting prep skill.
+  ".claude/skills/prep/SKILL.md",
   "CLAUDE.md",
   "index.md",
   "know-how/corrections.md",
@@ -148,6 +152,8 @@ describe("FLD-1, FLD-2, FLD-10, US-SKL-2: a fresh setup", () => {
       ".claude/skills/",
       ".claude/skills/brain-search/",
       ".claude/skills/brain-search/SKILL.md",
+      ".claude/skills/calendar/",
+      ".claude/skills/calendar/SKILL.md",
       ".claude/skills/compile/",
       ".claude/skills/compile/SKILL.md",
       ".claude/skills/gather/",
@@ -156,6 +162,8 @@ describe("FLD-1, FLD-2, FLD-10, US-SKL-2: a fresh setup", () => {
       ".claude/skills/learning/SKILL.md",
       ".claude/skills/onboarding/",
       ".claude/skills/onboarding/SKILL.md",
+      ".claude/skills/prep/",
+      ".claude/skills/prep/SKILL.md",
       "CLAUDE.md",
       // TRU-4, FLD-2 (BT-5i/T-0262): the prepare runs' drafts folder.
       "drafts/",

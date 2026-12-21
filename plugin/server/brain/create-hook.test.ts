@@ -16,6 +16,7 @@ import { zakiSettingsSchema } from "../../shared/settings";
 import { buildFindRequest } from "../connectors/find";
 import { buildGatherRequest } from "../gather/request";
 import { buildOnboardingRequest } from "../onboarding/request";
+import { buildResearchRequest } from "../people/request";
 
 const POSIX = process.platform !== "win32";
 
@@ -241,6 +242,7 @@ describe.runIf(POSIX)("the create hook grants nothing where it cannot be sure (I
       env: {},
     }),
     "find-connectors": buildFindRequest({ settings: SETTINGS, runId: RUN, cwd: WORK, resultFile: "/synthetic/Zaki/connector-finds/" + RUN + "/result.json", env: {} }),
+    research: buildResearchRequest({ settings: SETTINGS, runId: RUN, people: [{ name: "Lumi Testerling", domain: "example.com" }], zakiFolder: "/synthetic/Zaki", cwd: WORK, env: {} }),
   };
   for (const [job, result] of Object.entries(built)) {
     it(`a ${job} session built by its real request builder gets no rule, while the same create without the plugin's key does (POSIX)`, async () => {

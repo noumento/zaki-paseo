@@ -8,6 +8,8 @@ import {
   MEASURED_UNCLEAR_TOOL,
 } from "./connector-tool-names.fixture";
 import {
+  askJobs,
+  holdsGathers,
   ASK_DESCRIPTION_MAX_CHARS,
   ASKS_FILE,
   ASKS_UNREADABLE,
@@ -123,12 +125,14 @@ describe("source ids (SRC-2)", () => {
     ["claude_ai_Metricool_Social_Media_Management", "metricool-social-media-management"],
     ["claude_ai_COM10", "com10"],
     ["claude_ai_Pages2", "pages2"],
+    ["claude_ai_Web2", "web2"],
   ])("sourceIdFor(%s) is %s", (server, id) => {
     expect(sourceIdFor(server)).toBe(id);
   });
 
   it.each([
     ["the page snapshots' folder", "claude_ai_Pages"],
+    ["the web research notes' folder (PPL-2)", "claude_ai_Web"],
     ["a device name", "claude_ai_CON"],
     ["a device name in lower case", "claude_ai_nul"],
     ["a numbered device name", "claude_ai_com1"],
@@ -260,6 +264,38 @@ const ASK = { tool: FETCH, server: "claude_ai_Notion", job: "gather" as const, a
 describe("the asks file shape (SRC-8, SRC-9)", () => {
   it("connectorAsksFileSchema accepts an ask with and without a description", () => {
     expect(connectorAsksFileSchema.safeParse({ schema: 1, asks: [ASK, { ...ASK, tool: SEARCH, job: "onboarding", description: "Searches pages" }] }).success).toBe(true);
+  });
+
+  it("connectorAsksFileSchema accepts an ask from the calendar pull and from a meeting prep (BT-6c/T-0294)", () => {
+    expect(connectorAsksFileSchema.safeParse({ schema: 1, asks: [{ ...ASK, job: "calendar" }, { ...ASK, tool: SEARCH, job: "prep" }] }).success).toBe(true);
+  });
+
+  it("a question lists every job that raised it, and one written before T-0307 reads as one job", () => {
+    const read = connectorAsksFileSchema.parse({ schema: 1, asks: [ASK, { ...ASK, tool: SEARCH, job: "calendar", alsoJobs: ["gather", "prep"] }] });
+    expect(read.asks.map(askJobs)).toEqual([["gather"], ["calendar", "gather", "prep"]]);
+  });
+
+  it.each([
+    ["gather", [], true],
+    ["onboarding", [], true],
+    ["calendar", [], false],
+    ["prep", [], false],
+    ["calendar", ["prep"], false],
+    ["calendar", ["gather"], true],
+    ["prep", ["calendar", "onboarding"], true],
+    ["gather", ["prep"], true],
+  ] as const)("holdsGathers for a question from %s and then %j is %s", (job, also, holds) => {
+    expect(holdsGathers({ ...ASK, job, ...(also.length === 0 ? {} : { alsoJobs: [...also] }) })).toBe(holds);
+  });
+
+  it.each([
+    ["no later jobs", []],
+    ["the first job again", ["gather"]],
+    ["one job twice", ["prep", "prep"]],
+    ["a job it does not know", ["compile"]],
+    ["a job that is not in a list", "prep"],
+  ])("connectorAsksFileSchema refuses a question whose later jobs hold %s", (_why, alsoJobs) => {
+    expect(connectorAsksFileSchema.safeParse({ schema: 1, asks: [{ ...ASK, alsoJobs }] }).success).toBe(false);
   });
 
   it.each([

@@ -18,6 +18,14 @@ import { readInstallFolder } from "./server/install-folder";
 import { capturePaseo } from "./server/schedule/capture";
 import { createScheduler, createSchedulerDeps } from "./server/schedule/scheduler";
 import { createPrepareDeps, createPrepareRunner } from "./server/prepare/run";
+import { createCalendarDeps, createCalendarRunner, registerCalendarRpcs } from "./server/calendar/run";
+import { createCalendarDayHandler } from "./server/calendar/day";
+import { readStoredCalendar } from "./server/calendar/store";
+import { createPrepDeps, createPrepRunner } from "./server/meetings/run";
+import { readStoredBrief } from "./server/meetings/store";
+import { calendarDayRpc } from "./shared/calendar";
+import { createStartMeetingTaskHandler } from "./server/tasks/meeting";
+import { calendarStartTaskRpc } from "./shared/meeting-tasks-rpc";
 import { createListNotesHandler } from "./server/notes-list";
 import { createPagesHandlers } from "./server/pages/store";
 import { createAcceptProposalHandler, createDismissProposalHandler, createListProposalsHandler } from "./server/projects/proposals";
@@ -73,6 +81,8 @@ import { firstRunStepRpc } from "./shared/first-run-rpc";
 import { runsTodayRpc } from "./shared/runs-rpc";
 import { episodesForgetRpc, episodesListRpc, episodesReadRpc, episodesRemoveRpc } from "./shared/episodes-rpc";
 import { createEpisodeHandlers } from "./server/episodes/rpc";
+import { createAfterPullDeps, createMeetingPreparer } from "./server/meetings/after-pull";
+import { createPeopleResearchDeps, createPeopleResearchRunner } from "./server/people/run";
 import { createEpisodeRecorder } from "./server/episodes/capture";
 import { createLearningDeps, createLearningRunner, registerLearningRpcs } from "./server/learning/run";
 import { createCatchUp } from "./server/episodes/catch-up";
@@ -122,7 +132,13 @@ export default function contribute(server: Pick<PluginServerContext, "registerSe
   // nightly learning run, after catch-up.
   // TRU-4 (BT-5i/T-0269): one prepare runner; the tick starts at most the daily cap of prepare runs, one at a time.
   const prepare = createPrepareRunner(createPrepareDeps(os.homedir()));
-  const scheduler = createScheduler(createSchedulerDeps(gatherDeps, gather, compile, { runner: learning, catchUp }, { runner: prepare }));
+  // MTG-1, MTG-5 (BT-6c/T-0296): one prep runner, so the day read sees every prep under way.
+  const preps = createPrepRunner(createPrepDeps(os.homedir()));
+  // MTG-1 (BT-6c/T-0301): each finished pull goes to one preparer, which awaits the people research and then prepares.
+  const meetings = createMeetingPreparer(createAfterPullDeps({ settings, resolveFolder: noteFolderResolver(setup) }, createPeopleResearchRunner(createPeopleResearchDeps(os.homedir())), preps));
+  // CAL-1, CAL-3 (BT-6c/T-0295): one calendar runner, so the schedule and Refresh never pull one connector twice at once.
+  const calendar = createCalendarRunner(createCalendarDeps(settings, pluginRoot, os.homedir(), meetings.afterPull));
+  const scheduler = createScheduler(createSchedulerDeps(gatherDeps, gather, compile, { runner: learning, catchUp }, { runner: prepare }, { runner: calendar }));
   // EPI-3 (BT-5f/T-0194): His verdict lines join the same recorder's queue (writes in episodes/).
   const verdict = createVerdictWriter({ settings, recorder, log: (line) => console.error(line) });
   const host = capturePaseo(server, (paseo) => {
@@ -297,6 +313,17 @@ export default function contribute(server: Pick<PluginServerContext, "registerSe
   host.handle(trustCardsListRpc, trustCardCalls.list);
   host.handle(trustCardsAcceptRpc, trustCardCalls.accept);
   host.handle(trustCardsDismissRpc, trustCardCalls.dismiss);
+  // CAL-3 (BT-6c/T-0295): Refresh, a calendar pull of every switched-on connector now.
+  registerCalendarRpcs(host, calendar);
+  // CAL-5, MTG-5 (BT-6c/T-0296): one day's meetings with their briefs and linked tasks; it reads only and writes nothing.
+  const readDay = createCalendarDayHandler(
+    { settings, resolveFolder: noteFolderResolver(setup) },
+    { now: () => new Date(), readStoredCalendar, isReading: calendar.isReading, readStoredBrief, isPreparing: preps.isPreparing },
+  );
+  host.handle(calendarDayRpc, (input, context) => readDay(input, context));
+  // UI-30, TSK-16 (BT-6c/T-0303): a new task for a meeting from its card, handed to Zaki at once.
+  const startMeetingTask = createStartMeetingTaskHandler({ settings, resolveFolder: noteFolderResolver(setup) });
+  host.handle(calendarStartTaskRpc, (input, context) => startMeetingTask(input, context));
   // IDX-5: the brain for every interactive session, read fresh at each open.
   const removeBrainHook = host.addHook(
     "agent.open.before",
@@ -314,6 +341,7 @@ export default function contribute(server: Pick<PluginServerContext, "registerSe
     removeBrainCreateHook();
     removeTurnRecorder();
     scheduler.stop();
+    meetings.stop();
     catchUp.stop();
   };
 }

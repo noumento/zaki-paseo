@@ -274,6 +274,18 @@ describe("BT-5d/T-0177: a folder Set up has not set up is seeded with nothing sw
 });
 
 describe("readAsks and recordAsk (SRC-8)", () => {
+  it("recordAsk records an ask from the calendar pull and one from a meeting prep, and refuses a job it does not know (BT-6c/T-0294)", async () => {
+    const unknownJob = "compile" as "calendar";
+    const answers = [await recordAsk(zaki, { tool: SEARCH, job: "calendar" }, deps()), await recordAsk(zaki, { tool: FETCH, job: "prep" }, deps()), await recordAsk(zaki, { tool: USERS, job: unknownJob }, deps())];
+    expect([answers, json(ASKS()).asks.map((one: { tool: string; job: string }) => [one.tool, one.job])]).toEqual([
+      [{ ok: true, recorded: true }, { ok: true, recorded: true }, { ok: false, reason: "unwritable" }],
+      [
+        [SEARCH, "calendar"],
+        [FETCH, "prep"],
+      ],
+    ]);
+  });
+
   it("readAsks answers no asks when there is no asks file", async () => {
     expect(await readAsks(zaki)).toEqual({ status: "valid", asks: [] });
   });
@@ -294,10 +306,58 @@ describe("readAsks and recordAsk (SRC-8)", () => {
     expect([sha(CONNECTORS()), json(ASKS()).asks.map((a: { tool: string }) => a.tool)]).toEqual([before, [TEAMS, DOCS_READ]]);
   });
 
-  it("recordAsk adds nothing for a tool already asked", async () => {
-    await recordAsk(zaki, { tool: TEAMS, job: "gather" }, deps());
+  it("recordAsk adds nothing for a tool the same job already asked, as the first job or a later one", async () => {
+    await writeAsks({ schema: 1, asks: [{ ...ask(TEAMS), alsoJobs: ["calendar", "prep"] }] });
     const before = sha(ASKS());
-    expect([await recordAsk(zaki, { tool: TEAMS, job: "onboarding", description: "again" }, deps()), sha(ASKS())]).toEqual([{ ok: true, recorded: false }, before]);
+    const again = [];
+    for (const job of ["gather", "calendar", "prep"] as const) again.push(await recordAsk(zaki, { tool: TEAMS, job, description: "again" }, deps()));
+    expect([again, sha(ASKS())]).toEqual([again.map(() => ({ ok: true, recorded: false })), before]);
+  });
+
+  it("recordAsk adds each later job to the one question and keeps its first job, time, description and place (T-0307)", async () => {
+    await writeAsks({ schema: 1, asks: [ask(TEAMS, "prep", "Lists teams"), ask(DOCS_READ)] });
+    const added = [];
+    for (const job of ["gather", "calendar"] as const) added.push(await recordAsk(zaki, { tool: TEAMS, job, description: "other words" }, deps()));
+    expect([added, json(ASKS())]).toEqual([
+      [{ ok: true, recorded: true }, { ok: true, recorded: true }],
+      { schema: 1, asks: [{ ...ask(TEAMS, "prep", "Lists teams"), alsoJobs: ["gather", "calendar"] }, ask(DOCS_READ)] },
+    ]);
+  });
+
+  it("two jobs that ask for one tool at the same moment are both kept (T-0307)", async () => {
+    await Promise.all([recordAsk(zaki, { tool: TEAMS, job: "calendar" }, deps()), recordAsk(zaki, { tool: TEAMS, job: "gather" }, deps())]);
+    expect(json(ASKS()).asks).toEqual([{ ...ask(TEAMS, "calendar"), at: AT, alsoJobs: ["gather"] }]);
+  });
+
+  it("a later job that cannot be saved leaves the file as it was, and is added when the job asks again (T-0307)", async () => {
+    await writeAsks({ schema: 1, asks: [ask(TEAMS, "calendar")] });
+    const before = sha(ASKS());
+    const faulting = deps({
+      rename: async () => {
+        throw Object.assign(new Error("fault"), { code: "EIO" });
+      },
+    });
+    const failed = [await recordAsk(zaki, { tool: TEAMS, job: "gather" }, faulting), sha(ASKS())];
+    const retried = await recordAsk(zaki, { tool: TEAMS, job: "gather" }, deps());
+    expect([failed, retried, json(ASKS()).asks[0].alsoJobs]).toEqual([[{ ok: false, reason: "unwritable" }, before], { ok: true, recorded: true }, ["gather"]]);
+  });
+
+  it("a later job that would take the asks file past 64 KiB is refused as full and the file stays (T-0307)", async () => {
+    const asks = Array.from({ length: 200 }, (_, i) => ask(`mcp__claude_ai_Notion__read-${String(i).padStart(3, "0")}`, "calendar", "d".repeat(300)));
+    const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value, null, 2) + "\n", "utf8");
+    // Trimmed, then topped up, until the file is exactly at the cap.
+    while (size({ schema: 1, asks }) > MAX_ASKS_FILE_BYTES) asks.pop();
+    for (let i = 0; size({ schema: 1, asks }) < MAX_ASKS_FILE_BYTES; i++) {
+      const room = MAX_ASKS_FILE_BYTES - size({ schema: 1, asks });
+      asks[i] = { ...asks[i], tool: asks[i].tool + "x".repeat(Math.min(room, 40)) };
+    }
+    await writeAsks({ schema: 1, asks });
+    const before = [size({ schema: 1, asks }), (await readAsks(zaki)).status, sha(ASKS())];
+    expect([before, await recordAsk(zaki, { tool: asks[0].tool, job: "gather" }, deps()), sha(ASKS())]).toEqual([
+      [MAX_ASKS_FILE_BYTES, "valid", before[2]],
+      { ok: false, reason: "full" },
+      before[2],
+    ]);
   });
 
   it.each([

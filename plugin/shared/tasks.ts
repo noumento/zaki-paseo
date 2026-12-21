@@ -6,7 +6,7 @@
 import { z } from "zod";
 import { isBrainTypeShape } from "./brain-rpc";
 import { isPageName } from "./brain-names";
-import { isValidNoteFileName, RUN_ID_PATTERN, SOURCE_ID_PATTERN } from "./gather";
+import { isValidNoteFileName, RUN_ID_PATTERN, SOURCE_ID_PATTERN, sourceIdSchema } from "./gather";
 import { isPagePath } from "./page-names";
 import { isProjectSlug, PAGES_FOLDER, PROJECTS_FOLDER, ProjectSlugSchema, ProposalIdSchema } from "./projects";
 import { taskTypeSlugSchema } from "./task-types";
@@ -135,14 +135,41 @@ const sectionText = (min: number, max: number) =>
     .max(max)
     .refine((text) => !text.includes("\r") && text === text.trim() && !/(^|\n)#/.test(text));
 
-export const taskSchema = z.strictObject({
+/** The most characters of a calendar's event id and of a meeting's title. */
+export const MEETING_CAPS = { event: 1024, title: 300 } as const;
+
+/** A connector's own event id: printable ASCII without spaces, kept exactly as given. */
+export const meetingEventIdSchema = z.string().max(MEETING_CAPS.event).regex(/^[\x21-\x7e]+$/);
+/** A meeting's title, other people's text: one line, no control, direction mark or lone surrogate. Empty when it has none. */
+export const meetingTitleSchema = z
+  .string()
+  .max(MEETING_CAPS.title)
+  .regex(/^[^\p{Cc}\p{Cs}\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*$/u);
+
+const meetingRefShape = {
+  /** The source id of the connector whose calendar holds it. */
+  connector: sourceIdSchema,
+  event: meetingEventIdSchema,
+  /** For a recurring event, the local date the occurrence starts on; otherwise null (shared/calendar.ts). */
+  occurrence: z.iso.date().nullable(),
+};
+/** Which meeting: these three fields and nothing else. Here, not in shared/calendar.ts, which imports this module. */
+export const meetingRefSchema = z.strictObject(meetingRefShape);
+export type MeetingRef = z.infer<typeof meetingRefSchema>;
+
+/** TSK-16: a task's meeting. The date and title are the meeting's when the task was made; the ref alone finds it. */
+export const meetingLinkSchema = z.strictObject({ ...meetingRefShape, date: z.iso.date(), title: meetingTitleSchema });
+export type MeetingLink = z.infer<typeof meetingLinkSchema>;
+
+const taskObjectSchema = z.strictObject({
   id: taskIdSchema,
   title: oneLine(TASK_CAPS.title),
   status: taskStatusSchema,
   created: z.iso.datetime(),
   updated: z.iso.datetime(),
   due: z.strictObject({ date: z.iso.date(), wording: oneLine(TASK_CAPS.dueWording) }).nullable(),
-  sources: z.array(taskSourceSchema).min(1).max(TASK_CAPS.sources),
+  /** Empty only on a task that belongs to a meeting (TSK-16). */
+  sources: z.array(taskSourceSchema).max(TASK_CAPS.sources),
   related: z.array(relatedPageSchema).max(TASK_CAPS.related),
   session: z.string().regex(/^[A-Za-z0-9._:-]{1,200}$/).nullable(),
   rejectReason: rejectReasonSchema.nullable(),
@@ -179,9 +206,12 @@ export const taskSchema = z.strictObject({
    * could not be read.
    */
   asked: z.iso.date().optional(),
+  /** TSK-16 (BT-6c/T-0294): the meeting the task belongs to. Absent on every other task. */
+  meeting: meetingLinkSchema.optional(),
   brief: sectionText(0, TASK_CAPS.brief),
   nextStep: sectionText(1, TASK_CAPS.nextStep),
 });
+export const taskSchema = taskObjectSchema.refine((task) => task.sources.length > 0 || task.meeting !== undefined);
 export type Task = z.infer<typeof taskSchema>;
 
 /** The frontmatter keys in the order they are written. Brief and next step are sections. */
@@ -204,6 +234,7 @@ export const TASK_FRONTMATTER_KEYS = [
   "drafts",
   "started",
   "asked",
+  "meeting",
 ] as const;
 
 /** PRJ-4: the keys a task file written before BT-4 lacks; each reads as null when absent. Every other key is required but the optional ones. */
@@ -211,9 +242,9 @@ export const TASK_KEYS_ADDED_BY_BT4 = ["project", "proposed_project"] as const;
 
 /**
  * The keys written only when they have a value: task_type (TTY-3; absent, the task is untagged), kept and drafts (TRU-4,
- * BT-5i/T-0262), started (TRU-4, BT-5i/T-0269), asked (TSK-14, BT-6b/T-0288). Every other key is written always.
+ * BT-5i/T-0262), started (TRU-4, BT-5i/T-0269), asked (TSK-14, BT-6b/T-0288), meeting (TSK-16, BT-6c/T-0294). Every other key is written always.
  */
-export const OPTIONAL_TASK_KEYS: readonly string[] = ["task_type", "kept", "drafts", "started", "asked"];
+export const OPTIONAL_TASK_KEYS: readonly string[] = ["task_type", "kept", "drafts", "started", "asked", "meeting"];
 
 /** TTY-3: the slug a task is tagged with, or null when it has none (a task file from before BT-5g included). */
 export function taskTypeOf(task: Pick<Task, "task_type">): string | null {

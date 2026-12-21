@@ -6,7 +6,7 @@
 // any of them is missing or refused, the page says it is checking or cannot tell, never "up to date". Every
 // request a button sends is built here from the value it answers (a card from its own ask or tool, a row from its
 // own server, an answer from its own ruling), never from a position in a list. Times are in his time zone (UI-19).
-import { ASKS_UNREADABLE, connectorLabel, CONNECTORS_UNREADABLE, parseFullToolName } from "../shared/connectors";
+import { ASKS_UNREADABLE, connectorLabel, CONNECTORS_UNREADABLE, holdsGathers, parseFullToolName } from "../shared/connectors";
 import type { BrainHealthOutput, BrainPageReadOutput, BrainPagesListOutput, BrainTypesListOutput } from "../shared/brain-rpc";
 import type { LatestCompileOutput } from "../shared/compile-rpc";
 import { ALREADY_LEARNING, LEARNING_OFF, NOTHING_TO_LEARN, type LatestLearningOutput, type StartLearningOutput } from "../shared/learning-rpc";
@@ -23,6 +23,7 @@ import {
   type FindStatus,
   type GatherPanel,
   gatherPanels,
+  names,
   type RuleRequest,
   type RulingRow,
   rulingGroups,
@@ -106,11 +107,6 @@ export function whenPhrase(iso: string, now: Date, offset: Offset): string {
   return "on " + day + " " + clock;
 }
 
-/** "A", "A and B", "A, B and C". */
-function names(items: readonly string[]): string {
-  return items.length < 2 ? items.join("") : items.slice(0, -1).join(", ") + " and " + items[items.length - 1];
-}
-
 // The start-failure prefix and its plain sentence live in failure-lines.ts (T-0168); kept here for their importers.
 export { START_FAILED_LINE, START_FAILED_PREFIX } from "./failure-lines";
 
@@ -160,6 +156,9 @@ function readable(list: ConnectorsList | null) {
 function openAsks(list: ConnectorsList | null) {
   return list !== null && list.ok && list.asks.status === "valid" ? list.asks.open : [];
 }
+
+/** The open asks that hold their connector's gathers (SRC-8, T-0307). */
+const pausingAsks = (list: ConnectorsList | null) => openAsks(list).filter(holdsGathers);
 
 type Panel = Extract<GatherPanel, { kind: "panel" }>;
 const panelsOf = (list: ConnectorsList | null): Panel[] => gatherPanels(list).flatMap((panel) => (panel.kind === "panel" ? [panel] : []));
@@ -221,9 +220,9 @@ function folderCard(input: StatusInput): Extract<AttentionCard, { kind: "folder"
   );
 }
 
-/** The switched-on tools whose last read failed, took too long or never ended, and that have no open ask. */
+/** The switched-on tools whose last read failed, took too long or never ended, and that no open ask pauses. */
 function failingTools(input: StatusInput): { panel: Panel; latest: Ended }[] {
-  const asked = new Set(openAsks(input.list).map((ask) => ask.server));
+  const asked = new Set(pausingAsks(input.list).map((ask) => ask.server));
   return panelsOf(input.list).flatMap((panel) => {
     const latest = input.latest.get(panel.source);
     return latest !== undefined && latest.ok && failing(latest) && !asked.has(panel.key) ? [{ panel, latest }] : [];
@@ -239,19 +238,20 @@ function failureLine(latest: Ended, name: string): string {
 
 /**
  * UI-20: the cards, in this order: Zaki's folder, each open ask (SRC-9), each switched-on tool whose last read
- * failed (Switch it off, Try again). A tool with an open ask gets no failing card: its read stopped for the ask.
+ * failed (Switch it off, Try again). A tool an open ask pauses gets no failing card: its read stopped for the ask.
  */
 export function attentionCards(input: StatusInput): AttentionCard[] {
   const cards: AttentionCard[] = [];
   const folder = folderCard(input);
   if (folder !== null) cards.push(folder);
+  const pausing = new Set(pausingAsks(input.list).map((ask) => ask.tool));
   for (const card of askCards(input.list)) {
     const connector = connectorLabel(parseFullToolName(card.key)?.server ?? card.key);
     cards.push({
       kind: "ask",
       key: card.key,
       title: "Zaki needs your OK to read " + connector,
-      lines: [card.sentence + ".", "Reading " + connector + " on its schedule is paused until you answer."],
+      lines: [card.sentence + ".", ...(pausing.has(card.key) ? ["Reading " + connector + " on its schedule is paused until you answer."] : [])],
       allow: card.allow,
       never: card.never,
     });
@@ -493,7 +493,7 @@ export function toolRows(input: StatusInput, now: Date, offset: Offset): ToolRow
   if (connectors === null) return [];
   const panels = new Map(gatherPanels(input.list).map((panel) => [panel.key, panel]));
   const groups = new Map(rulingGroups(input.list).map((group) => [group.key, group.rows]));
-  const asked = new Set(openAsks(input.list).map((ask) => ask.server));
+  const asked = new Set(pausingAsks(input.list).map((ask) => ask.server));
   const refusedFound = new Map(
     (input.find !== null && input.find.ok && input.find.found.status === "valid" ? input.find.found.servers : []).flatMap((entry) =>
       entry.refused !== null ? [[entry.server, entry.refused.message] as const] : [],

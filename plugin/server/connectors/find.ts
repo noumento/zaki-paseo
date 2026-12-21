@@ -327,7 +327,7 @@ export function createFindRunner(deps: FindRunnerDeps): FindRunner {
     const zakiFolder = where.folder;
     const guardrail = await deps.checkGuardrails(zakiFolder);
     if (guardrail !== null) return refuse(guardrail);
-    // SRC-12 (T-0126): the session starts outside the Zaki folder, under deny-only settings, before any run folder.
+    // SRC-12 (T-0126): the session starts outside the Zaki folder, under its work folder's settings, before any run folder.
     const work = await deps.prepareWorkFolder(zakiFolder);
     if (!work.ok) return refuse(work.message);
     const runId = newRunId(deps.now(), deps.randomBytes(4));

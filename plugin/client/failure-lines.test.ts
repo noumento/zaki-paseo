@@ -258,6 +258,7 @@ describe("a call that cannot reach the plugin says the one fixed sentence (T-017
     "brain-checks-view.tsx",
     "brain-page-view.tsx",
     "brain-view.tsx",
+    "calendar-view.tsx",
     "compile-panel.tsx",
     "connectors-view.tsx",
     "first-run-view.tsx",
@@ -320,7 +321,7 @@ describe("a call that cannot reach the plugin says the one fixed sentence (T-017
     expect([old.flatMap(linkCatches).map(wrongLinkLine), fixed.flatMap(linkCatches).map(wrongLinkLine)]).toEqual([[true, true, true], [false]]);
   });
 
-  it.each(["brain-page-view.tsx", "onboarding-strip.tsx", "projects-view.tsx", "sort-view.tsx", "tasks-view.tsx"])(
+  it.each(["brain-page-view.tsx", "calendar-view.tsx", "onboarding-strip.tsx", "projects-view.tsx", "sort-view.tsx", "tasks-view.tsx"])(
     "%s says LINK_FAILED_LINE when a web link cannot be opened",
     (file) => {
       const spans = linkCatches(read(file));
@@ -328,8 +329,8 @@ describe("a call that cannot reach the plugin says the one fixed sentence (T-017
     },
   );
 
-  it("every openExternal failure under plugin/client is one of the five pinned files", () => {
+  it("every openExternal failure under plugin/client is one of the six pinned files", () => {
     const withCatch = FILES.filter((path) => linkCatches(readFileSync(path, "utf8")).length > 0).map(rel).sort();
-    expect(withCatch).toEqual(["brain-page-view.tsx", "onboarding-strip.tsx", "projects-view.tsx", "sort-view.tsx", "tasks-view.tsx"]);
+    expect(withCatch).toEqual(["brain-page-view.tsx", "calendar-view.tsx", "onboarding-strip.tsx", "projects-view.tsx", "sort-view.tsx", "tasks-view.tsx"]);
   });
 });

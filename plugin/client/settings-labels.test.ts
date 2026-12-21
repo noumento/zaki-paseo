@@ -1,7 +1,7 @@
 // EPI-7 (BT-5f/T-0191): the words of the "Learn from my work" switch on Zaki's settings screen.
 import { describe, expect, it } from "vitest";
 import { zakiSettingsSchema } from "../shared/settings";
-import { LEARN_FROM_WORK, LEARNING_MODEL, PREPARE_RUNS_PER_DAY, prepareRunsOptions } from "./settings-labels";
+import { CALENDAR_INTERVAL, intervalOptions, LEARN_FROM_WORK, LEARNING_MODEL, PREP_MODEL, PREPARE_RUNS_PER_DAY, prepareRunsOptions, WEB_LOOKUP } from "./settings-labels";
 
 describe("LEARN_FROM_WORK", () => {
   it("LEARN_FROM_WORK names the switch and explains it in one plain line when the settings screen draws it", () => {
@@ -50,5 +50,30 @@ describe("prepareRunsOptions", () => {
   it("prepareRunsOptions includes the schema default when the stored settings never set the field", () => {
     const fallback = String(zakiSettingsSchema.parse({}).prepareRunsPerDay);
     expect(prepareRunsOptions().filter((option) => option.value === fallback)).toHaveLength(1);
+  });
+});
+
+// SET-6 (BT-6c/T-0296): the calendar rows. The web hint is a promise about what a search sends (PPL-2).
+describe("the calendar rows", () => {
+  it("CALENDAR_INTERVAL, PREP_MODEL and WEB_LOOKUP name each row and explain it in plain words when the settings screen draws them", () => {
+    expect([CALENDAR_INTERVAL, PREP_MODEL, WEB_LOOKUP]).toEqual([
+      { label: "Calendar interval", hint: "How often Zaki reads your calendar. Each read uses some of your Claude allowance." },
+      { label: "Meeting prep model", hint: "The model Zaki uses to prepare a brief before each meeting." },
+      {
+        label: "Look people up on the web",
+        hint: "When Zaki knows little about someone in a meeting, it searches the web for them. A search uses their name and the part of their email address after the @. It never includes a full email address or the text of your messages.",
+      },
+    ]);
+  });
+});
+
+describe("intervalOptions", () => {
+  it.each(["calendarIntervalHours", "gatherIntervalHours"])("intervalOptions offers exactly the values the settings schema accepts for %s when each is saved as a number", (field) => {
+    const accepted = Array.from({ length: 27 }, (_, i) => i - 1).filter((n) => zakiSettingsSchema.safeParse({ [field]: n }).success);
+    expect([accepted.length, intervalOptions().map((option) => Number(option.value))]).toEqual([24, accepted]);
+  });
+
+  it("intervalOptions says Every hour for 1 and counts the hours after that", () => {
+    expect([intervalOptions()[0], intervalOptions()[2]]).toEqual([{ value: "1", label: "Every hour" }, { value: "3", label: "Every 3 hours" }]);
   });
 });

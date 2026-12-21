@@ -6,13 +6,9 @@
 // tool included, and the first refusal ends the run. Refusal reasons are fixed sentences that name no tool and
 // no path, so no text the session chose reaches the run record, the screen or the log. The scope names only the
 // run folder, never the Zaki folder, so the run folder can move (T-0126) without changing this judge.
-import path from "node:path";
 import { errorCode } from "../gather/notes";
 import {
-  isFullFilePath,
-  isLoneFileOrMissing,
-  isMissing,
-  isNamedInside,
+  isOwnFile,
   nodeWriteCheckFs,
   type PermissionRequest,
   type PermissionResponse,
@@ -43,23 +39,9 @@ const ALLOW: PermissionVerdict = { allow: true };
 /** Judges one permission request of a find session. Never rejects: a check that cannot run refuses. */
 export async function judgeFindPermission(request: PermissionRequest, scope: FindScope, fs: WriteCheckFs = nodeWriteCheckFs): Promise<PermissionVerdict> {
   if (request.kind !== "tool" || request.provider !== "claude" || !RESULT_FILE_TOOLS.includes(request.name)) return REFUSE;
-  const filePath: unknown = request.input?.file_path;
-  if (typeof filePath !== "string" || !isFullFilePath(filePath)) return REFUSE;
-  if (path.basename(filePath) !== FIND_RESULT_FILE) return REFUSE;
-  // No lookup of a path the session chose until its text is inside the run folder (isNamedInside).
-  if (!isNamedInside(filePath, [scope.runFolder, scope.realRunFolder])) return REFUSE;
   try {
-    let realParent: string;
-    try {
-      realParent = await fs.realpath(path.dirname(filePath));
-    } catch (error) {
-      // A folder that does not exist cannot be the run folder, which the plugin made.
-      if (isMissing(error)) return REFUSE;
-      throw error;
-    }
-    // The parent's real path must EQUAL the run folder's, so a folder inside it or a linked folder is refused.
-    if (path.relative(scope.realRunFolder, realParent) !== "") return REFUSE;
-    return (await isLoneFileOrMissing(filePath, fs)) ? ALLOW : REFUSE;
+    const own = { folder: scope.runFolder, realFolder: scope.realRunFolder };
+    return (await isOwnFile(request.input?.file_path, FIND_RESULT_FILE, own, fs)) ? ALLOW : REFUSE;
   } catch (error) {
     return { allow: false, reason: findCheckFailed(error) };
   }

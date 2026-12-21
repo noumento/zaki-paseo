@@ -41,6 +41,8 @@ const DAY = 24 * HOUR;
 const T0 = new Date("2026-12-02T12:00:00.000Z");
 const RUNAWAY_LIMIT = 20;
 const PASEO = { agents: { create: async () => { throw new Error("the scheduler never creates a session itself"); } } };
+/** BT-6c/T-0295: a calendar runner for wiring tests that start no pull. */
+const NO_CALENDAR = { runner: { startPull: async () => ({ outcome: "refused" as const, message: "synthetic" }), isReading: () => true, lastStarted: () => null } };
 /** T-0269: a prepare runner for wiring tests whose folders hold no task, so it is never asked. */
 const NO_PREPARE = { runner: { run: async (): Promise<PrepareOutcome> => { throw new Error("no prepare run in this test"); } } };
 
@@ -80,6 +82,9 @@ interface FakeWorld {
   prepareAnswer: PrepareStepResult;
   /** While set, a prepare step does not end until it is released. */
   prepareHang: { release: () => void } | null;
+  /** BT-6c/T-0295: each calendar step the scheduler asked for, and what the next ones do. */
+  calendarCalls: { settings: ZakiSettings; paseo: unknown; live: () => boolean }[];
+  calendarStep: (note: (key: string, line: string | null) => void) => Promise<void>;
 }
 
 let world: FakeWorld;
@@ -176,6 +181,7 @@ function makeDeps(): SchedulerDeps {
         return world.prepareAnswer;
       },
     },
+    calendar: { step: async (settings, paseo, live, note) => (world.calendarCalls.push({ settings, paseo, live }), world.calendarStep(note)) },
   };
 }
 
@@ -202,6 +208,8 @@ beforeEach(() => {
     prepareCalls: [],
     prepareAnswer: { started: true, taskId: "t-000000000001", ended: "succeeded" },
     prepareHang: null,
+    calendarCalls: [],
+    calendarStep: async () => {},
   };
   scheduler = createScheduler(makeDeps());
 });
@@ -914,6 +922,14 @@ describe("readScheduledConnectors reads the switches and open asks from the stor
     expect(await read()).toEqual({ ok: true, sources: ["notion", "claude-docs"], waiting: ["claude-docs"] });
   });
 
+  it("readScheduledConnectors holds no gather for a question the calendar or a meeting prep raised, and still holds one an onboarding raised (BT-6c/T-0295, ruling Q1)", async () => {
+    const asks = [{ ...ask(NOTION_TOOL, "claude_ai_Notion"), job: "calendar" }, { ...ask(DOCS_TOOL, "claude_ai_Claude_Docs"), job: "prep" }];
+    await writeFile(state("connector-asks.json"), JSON.stringify({ schema: 1, asks }));
+    const none = await read();
+    await writeFile(state("connector-asks.json"), JSON.stringify({ schema: 1, asks: [asks[0], { ...asks[1], job: "onboarding" }] }));
+    expect([none, await read()]).toEqual([{ ok: true, sources: ["notion", "claude-docs"], waiting: [] }, { ok: true, sources: ["notion", "claude-docs"], waiting: ["claude-docs"] }]);
+  });
+
   it("readScheduledConnectors does not count an ask whose tool already has a ruling (openAsks)", async () => {
     const tool = "mcp__claude_ai_Notion__notion-search";
     await writeFile(state("connector-asks.json"), JSON.stringify({ schema: 1, asks: [ask(tool, "claude_ai_Notion")] }));
@@ -931,7 +947,7 @@ describe("readScheduledConnectors reads the switches and open asks from the stor
     vi.setSystemTime(T0);
     const fake = makeDeps();
     const base = { readSettings: fake.readSettings, resolveFolder: () => ({ ok: true as const, folder: zaki }), storeFs: nodeStoreFs, now: () => new Date(), log: fake.log };
-    const wired = createScheduler(createSchedulerDeps(base, fake.gather, fake.compile, { ...fake.learning, timeZone: "UTC" }, NO_PREPARE));
+    const wired = createScheduler(createSchedulerDeps(base, fake.gather, fake.compile, { ...fake.learning, timeZone: "UTC" }, NO_PREPARE, NO_CALENDAR));
     try {
       wired.hold(PASEO);
       await vi.advanceTimersByTimeAsync(TICK_MS);
@@ -1185,7 +1201,7 @@ describe("the nightly learning step (DRM-1)", () => {
         startLearning: async () => (lw.starts.push(new Date()), RUN),
         precheck: async () => ({ ok: true as const }),
       };
-      return createScheduler(createSchedulerDeps(base, fake.gather, fake.compile, { runner, catchUp: { run: async () => ({ status: "already-running" as const }) }, timeZone: "UTC" }, NO_PREPARE));
+      return createScheduler(createSchedulerDeps(base, fake.gather, fake.compile, { runner, catchUp: { run: async () => ({ status: "already-running" as const }) }, timeZone: "UTC" }, NO_PREPARE, NO_CALENDAR));
     };
     const tick = async (subject: Scheduler) => {
       await vi.advanceTimersByTimeAsync(TICK_MS);
@@ -1369,7 +1385,7 @@ describe("the prepare step on the tick (TRU-4)", () => {
     };
     const fake = makeDeps();
     const base = { readSettings: fake.readSettings, resolveFolder: () => ({ ok: true as const, folder: zaki }), storeFs: nodeStoreFs, now: () => new Date(), log: fake.log };
-    const wired = createScheduler(createSchedulerDeps(base, fake.gather, fake.compile, { ...fake.learning, timeZone: "UTC" }, { runner }));
+    const wired = createScheduler(createSchedulerDeps(base, fake.gather, fake.compile, { ...fake.learning, timeZone: "UTC" }, { runner }, NO_CALENDAR));
     try {
       wired.hold(PASEO);
       await vi.advanceTimersByTimeAsync(TICK_MS);
@@ -1383,5 +1399,102 @@ describe("the prepare step on the tick (TRU-4)", () => {
       [[zaki, id, true, true, [{ task: id, day: "2026-12-02", at, ended: null }]]],
       [SKIP(`prepare run started for ${id}`), SKIP(`prepare run for ${id} ended refused`)],
     ]);
+  });
+});
+
+// BT-6c/T-0295 (CAL-3, SET-2): the calendar step on the scheduler's tick. When a pull is due is calendar/schedule.ts's
+// (its own test file); here, that the tick hands it the settings read at that tick and the held Paseo object, never runs two
+// steps at once, is not held by a gather round, logs a line once per change, and that the running plugin's wiring reaches it.
+describe("the calendar step on the tick (CAL-3)", () => {
+  const LINE = (line: string) => "zaki-paseo: schedule: " + line;
+
+  it("each tick hands the step the settings read at that tick and the held Paseo object (SET-2)", async () => {
+    scheduler.hold(PASEO);
+    await advance(TICK_MS);
+    const first = world.settings;
+    world.settings = { ...world.settings, calendarIntervalHours: 1 };
+    await advance(TICK_MS);
+    expect(world.calendarCalls.map((call) => [call.settings === first, call.settings === world.settings, call.paseo === PASEO])).toEqual([[true, false, true], [false, true, true]]);
+  });
+
+  it("a step still going is never joined by a second, and idle waits for it", async () => {
+    let release = () => {};
+    world.calendarStep = () => new Promise<void>((resolve) => (release = resolve));
+    scheduler.hold(PASEO);
+    await vi.advanceTimersByTimeAsync(5 * TICK_MS);
+    const during = world.calendarCalls.length;
+    let idle = false;
+    const waited = scheduler.idle().then(() => (idle = true));
+    await vi.advanceTimersByTimeAsync(0);
+    const before = idle;
+    world.calendarStep = async () => {};
+    release();
+    await waited;
+    await advance(TICK_MS);
+    expect([during, before, idle, world.calendarCalls.length]).toEqual([1, false, true, 2]);
+  });
+
+  it("a gather round still going does not hold the calendar step", async () => {
+    world.hang = { release: () => {} };
+    scheduler.hold(PASEO);
+    await vi.advanceTimersByTimeAsync(3 * TICK_MS);
+    const calls = world.calendarCalls.length;
+    world.hang.release();
+    expect([world.starts.length, calls]).toEqual([1, 3]);
+  });
+
+  it("a line is logged once while it stays the same, and again after the step cleared it", async () => {
+    scheduler.hold(PASEO);
+    for (const line of ["calendar alpha x", "calendar alpha x", null, "calendar alpha x"]) {
+      world.calendarStep = async (note) => note("calendar alpha", line);
+      await advance(TICK_MS);
+    }
+    expect(world.logs.filter((line) => line.includes("calendar"))).toEqual([LINE("calendar alpha x"), LINE("calendar alpha x")]);
+  });
+
+  it("a step that throws is logged and does not stop the next one", async () => {
+    world.calendarStep = async () => Promise.reject(new Error("boom"));
+    scheduler.hold(PASEO);
+    await advance(2 * TICK_MS);
+    expect([world.calendarCalls.length, world.logs.filter((line) => line.includes("calendar"))]).toEqual([2, [LINE("calendar step failed: boom")]]);
+  });
+
+  it("no step starts after stop, or when the settings cannot be read or the scheduler stops while they are, and a step's live answer turns false at stop", async () => {
+    scheduler.hold(PASEO);
+    await advance(TICK_MS);
+    const live = world.calendarCalls[0]?.live;
+    const before = live?.();
+    scheduler.stop();
+    await advance(5 * TICK_MS);
+    const broken = createScheduler({ ...makeDeps(), readSettings: async () => ({ ok: false, message: "WHY" }) });
+    let stopping: Scheduler | null = null;
+    stopping = createScheduler({ ...makeDeps(), readSettings: async () => (stopping?.stop(), { ok: true, settings: world.settings }) });
+    broken.hold(PASEO);
+    stopping.hold(PASEO);
+    await vi.advanceTimersByTimeAsync(TICK_MS);
+    await Promise.all([broken.idle(), stopping.idle()]);
+    broken.stop();
+    expect([before, live?.(), world.calendarCalls.length, world.logs.filter((line) => line.includes("calendar"))]).toEqual([true, false, 1, [LINE("no calendar pull: WHY")]]);
+  });
+
+  it("the running plugin's wiring starts a scheduled pull of a switched-on connector with the held Paseo object", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "zaki-t0295-wiring-"));
+    const zaki = path.join(dir, "Zaki");
+    await mkdir(path.join(zaki, "state"), { recursive: true });
+    await writeFile(path.join(zaki, "state", "connectors.json"), JSON.stringify({ schema: 1, switchedOn: ["claude_ai_Alpha"], rulings: [] }));
+    const asked: unknown[] = [];
+    const runner = { startPull: async (connector: string, startedBy: string, paseo: unknown) => (asked.push([connector, startedBy, paseo === PASEO]), { outcome: "started" as const }), isReading: () => false, lastStarted: () => null };
+    const fake = makeDeps();
+    const base = { readSettings: fake.readSettings, resolveFolder: () => ({ ok: true as const, folder: zaki }), storeFs: nodeStoreFs, now: () => new Date(), log: fake.log };
+    const wired = createScheduler(createSchedulerDeps(base, fake.gather, fake.compile, { ...fake.learning, timeZone: "UTC" }, NO_PREPARE, { runner }));
+    try {
+      wired.hold(PASEO);
+      await vi.advanceTimersByTimeAsync(TICK_MS);
+      await wired.idle();
+    } finally {
+      wired.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+    expect(asked).toEqual([["alpha", "schedule", true]]);
   });
 });

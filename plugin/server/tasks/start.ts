@@ -14,7 +14,9 @@
 // own after two fixed lines; only its slug, checked against the slug rule, is outside that fence (BT-5g/T-0212:
 // TTY-3, TTY-4). Every task chat also gets the "why this way?" line, and a page at check-ins one more line
 // (BT-5i/T-0255: INT-3, TRU-3). A prepared task's drafts follow last, each in a fence of its own after two fixed
-// lines; only the checked file names and the task id are outside those fences (BT-5i/T-0263: TRU-4).
+// lines; only the checked file names and the task id are outside those fences (BT-5i/T-0263: TRU-4). Before the drafts,
+// a task that belongs to a meeting carries the meeting and its latest brief in a fence of their own (meeting-message.ts,
+// BT-6c/T-0303: TSK-16).
 import path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { GENERAL_SLUG } from "../../shared/projects";
@@ -40,6 +42,7 @@ import { type EnsureRefusal, ensureProjectWorkspace, nodeWorkspaceDeps, type Wor
 import { childFolder, nodeTaskTypeStoreDeps, readTaskType, type TaskTypeStoreDeps } from "../task-types/store";
 import { localDate } from "../today/read";
 import { withTaskWriteLock } from "./lock";
+import { meetingQuote, readStartMeeting, type StartMeeting } from "./meeting-message";
 import { nodeTaskStoreDeps, readTask, type TaskStoreDeps, taskRoot, writeTask } from "./store";
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -195,16 +198,17 @@ function taskBlock(task: Task): string {
  * (the brain index's cleaning) before the fence is chosen, so the lines the fence check sees are the
  * lines the session reads; the fence is longer than any backtick run in the block.
  */
-export function taskPrompt(today: string, task: Task, taskType: TaskTypePage | null = null, drafts: readonly DraftText[] | null = null): string {
+export function taskPrompt(today: string, task: Task, taskType: TaskTypePage | null = null, drafts: readonly DraftText[] | null = null, meeting: StartMeeting | null = null): string {
   const block = cleanIndex(taskBlock(task));
   const fence = fenceFor(block);
   const fixed = TASK_PROMPT_LINES.map((line) => line.split(TASK_ID_SLOT).join(task.id));
   const untagged = [...fixed, datesLine(today, task), TASK_WHY_LINE, fence, block, fence].join("\n");
   const quoted = taskType === null ? null : taskTypeQuote(taskType);
   const withPage = quoted === null ? untagged : untagged + "\n" + quoted;
+  const withMeeting = meeting === null ? withPage : withPage + "\n" + meetingQuote(meeting);
   // TRU-4: the drafts come last, so every fixed line above them already stands.
   const handed = draftsQuote(task, drafts);
-  return handed === null ? withPage : withPage + "\n" + handed;
+  return handed === null ? withMeeting : withMeeting + "\n" + handed;
 }
 
 /** TTY-3: the page's name, then each non-empty section under its heading, in TTY-1's order, before cleaning. */
@@ -281,11 +285,11 @@ export async function readStartDrafts(root: string, task: Task, deps: StartDeps)
 }
 
 /** TSK-8, AGT-1, PRJ-5: the create request for a task session; its folder is the project workspace's. */
-export function buildTaskSessionRequest(today: string, task: Task, taskType: TaskTypePage | null = null, drafts: readonly DraftText[] | null = null): TaskSessionRequest {
+export function buildTaskSessionRequest(today: string, task: Task, taskType: TaskTypePage | null = null, drafts: readonly DraftText[] | null = null, meeting: StartMeeting | null = null): TaskSessionRequest {
   return {
     title: taskSessionTitle(task.title),
     background: false,
-    prompt: taskPrompt(today, task, taskType, drafts),
+    prompt: taskPrompt(today, task, taskType, drafts, meeting),
     // "default" is Always Ask: Paseo's own default for Claude is "auto", where a classifier answers
     // permission prompts. In a project folder Claude Code asking him is the only guard (TSK-10 note).
     config: { provider: TASK_SESSION_MODEL, modeId: "default", systemPrompt: TASK_SYSTEM_PROMPT },
@@ -302,6 +306,8 @@ export interface StartDeps {
   workspace: WorkspaceDeps;
   /** The task type store's page read (TTY-3, TTY-4); tests replace it to record or fault a read. */
   readTaskType: typeof readTaskType;
+  /** TSK-16: the read of a task's meeting and its latest brief; tests replace it to fault it. */
+  readMeeting: typeof readStartMeeting;
   /** The file reads of a prepared task's drafts (TRU-4); tests replace them to fault a read. */
   drafts: TaskTypeStoreDeps;
   /** TSK-15: the zone of the user's local date in the first message; the daemon's own zone when left out. */
@@ -313,6 +319,7 @@ export const nodeStartDeps: StartDeps = {
   store: nodeTaskStoreDeps,
   workspace: nodeWorkspaceDeps,
   readTaskType: (root, slug) => readTaskType(root, slug),
+  readMeeting: (root, meeting, at) => readStartMeeting(root, meeting, at),
   drafts: nodeTaskTypeStoreDeps,
 };
 
@@ -337,6 +344,16 @@ function workspaceRefusal(slug: string, refusal: EnsureRefusal): TasksStartOutpu
   }
 }
 
+/** TSK-16: the task's meeting as it is now, or null for a task with none. A read that fails never stops a Start. */
+async function readTaskMeeting(root: string, task: Task, deps: StartDeps): Promise<StartMeeting | null> {
+  if (task.meeting === undefined) return null;
+  try {
+    return await deps.readMeeting(root, task.meeting, { dateOf: (at) => localDate(at, deps.timeZone), timeZone: deps.timeZone });
+  } catch {
+    return null;
+  }
+}
+
 /** TSK-8, PRJ-5: starts the task `id`, or returns the session it already has. Call it under the task write lock. */
 export async function startTask(root: string, id: TaskId, paseo: TaskSessionPaseo, deps: StartDeps = nodeStartDeps): Promise<TasksStartOutput> {
   const read = await readTask(root, id, deps.store);
@@ -356,10 +373,11 @@ export async function startTask(root: string, id: TaskId, paseo: TaskSessionPase
   // TTY-3, TTY-4: the page is read again here, so one switched off after the task was tagged is not used.
   const taskType = await readStartTaskType(root, task, deps);
   const drafts = await readStartDrafts(root, task, deps);
+  const meeting = await readTaskMeeting(root, task, deps);
   let agentId: string;
   try {
     // R5: only inside the workspace, on the handle whose folder ensure just checked.
-    agentId = (await workspace.handle.agents.create(buildTaskSessionRequest(localDate(deps.now(), deps.timeZone), task, taskType, drafts))).id;
+    agentId = (await workspace.handle.agents.create(buildTaskSessionRequest(localDate(deps.now(), deps.timeZone), task, taskType, drafts, meeting))).id;
   } catch {
     // Paseo's error text is never sent to the screen: the sentence is fixed.
     return refuse("create-failed");

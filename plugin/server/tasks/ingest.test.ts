@@ -1171,3 +1171,86 @@ describe("TSK-13: new suggestions come only from recent notes", () => {
     });
   });
 });
+
+// BT-6c/T-0299 (PPL-4): a web note never starts or feeds a task or a project suggestion.
+describe("PPL-4: a web note is never a source", () => {
+  const TASK = "t-0000000000aa";
+  const web = (n: number, extra: Record<string, unknown> = {}) => ({ note: note(n, G1, "web"), link: `https://northwind.example/team/${n}`, quote: `Web ${n}.`, ...extra });
+  const RUNS = [...HANDED, { source: "web", runId: G1 }];
+  const run = (tasks: unknown) => ingest(tasks, {}, RUNS);
+  const notesOf = async (id: string) => (await tasksOnDisk()).find((t) => t.id === id)?.sources.map((s) => s.note);
+  // Every web note here is a readable note of a handed run dated today, so only the web rule can leave it out.
+  beforeEach(async () => {
+    for (const source of ["web", "web-mail"]) {
+      await mkdir(at(`sources/${source}/${G1}`), { recursive: true });
+      for (const n of [1, 2]) await writeFile(at(note(n, G1, source)), rawNote("a public web page", "2026-12-04"));
+    }
+  });
+
+  it("ingestDrafts drops and counts a new draft whose only sources are web notes, and keeps the mail draft beside it", async () => {
+    const counts = await run([draft(1, { title: "From the web", sources: [web(1), web(2)] }), draft(2)]);
+    expect([counts, await titles()]).toEqual([{ created: 1, merged: 0, dropped: 1 }, ["Action 2"]]);
+  });
+
+  it.each([
+    ["first", [web(1), src(3)]],
+    ["last", [src(3), web(1)]],
+  ])("ingestDrafts keeps only the mail note of a new draft whose web note comes %s", async (_name, sources) => {
+    const counts = await run([draft(3, { sources })]);
+    expect([counts, (await tasksOnDisk()).map((t) => t.sources)]).toEqual([{ created: 1, merged: 0, dropped: 0 }, [[{ ...src(3), author: "Sam Example" }]]]);
+  });
+
+  it("ingestDrafts drops a new draft whose mail note is old, whatever its web note's date (TSK-13)", async () => {
+    await writeFile(at(note(3)), rawNote("Sam Example", "2026-11-01"));
+    const counts = await run([draft(3, { sources: [src(3), web(1)] })]);
+    expect([counts, await titles()]).toEqual([{ created: 0, merged: 0, dropped: 1 }, []]);
+  });
+
+  it("ingestDrafts dates a new task by its mail note alone (TSK-14)", async () => {
+    await writeFile(at(note(1, G1, "web")), rawNote("a public web page", "2026-11-01"));
+    await run([draft(3, { sources: [web(1), src(3)] })]);
+    expect((await tasksOnDisk()).map((t) => t.asked)).toEqual(["2026-12-01"]);
+  });
+
+  it("ingestDrafts drops a draft that names an open task and cites only a web note, and leaves the file as it was", async () => {
+    await seed(existing(TASK, "todo", [1]));
+    const before = await fileOf(TASK);
+    const counts = await run([{ task_id: TASK, sources: [web(1)] }]);
+    expect([counts, await fileOf(TASK)]).toEqual([{ created: 0, merged: 0, dropped: 1 }, before]);
+  });
+
+  it("ingestDrafts adds only the mail note of a draft that names an open task", async () => {
+    await seed(existing(TASK, "todo", [1]));
+    const counts = await run([{ task_id: TASK, sources: [web(1), src(4)] }]);
+    expect([counts, await notesOf(TASK)]).toEqual([{ created: 0, merged: 1, dropped: 0 }, [note(1), note(4)]]);
+  });
+
+  it("ingestDrafts keeps a mail draft whose web note shares its link with a rejected task", async () => {
+    await seed(existing(TASK, "rejected", [1]));
+    const counts = await run([draft(4, { sources: [web(1, { link: link(1) }), src(4)] })]);
+    expect(counts).toEqual({ created: 1, merged: 0, dropped: 0 });
+  });
+
+  it("ingestDrafts makes a new task from a mail draft whose web note shares its link with an open task", async () => {
+    await seed(existing(TASK, "triage", [1]));
+    const counts = await run([draft(4, { sources: [web(1, { link: link(1) }), src(4)] })]);
+    expect([counts, await notesOf(TASK)]).toEqual([{ created: 1, merged: 0, dropped: 0 }, [note(1)]]);
+  });
+
+  it("ingestDrafts keeps a note of a source whose id only starts with web", async () => {
+    const own = { ...web(1), note: note(1, G1, "web-mail") };
+    const counts = await ingest([draft(1, { sources: [own] })], {}, [{ source: "web-mail", runId: G1 }]);
+    expect([counts, (await tasksOnDisk()).map((t) => t.sources[0].note)]).toEqual([{ created: 1, merged: 0, dropped: 0 }, [own.note]]);
+  });
+
+  it("ingestDrafts keeps the mail note alone of a mixed project suggestion, and drops one citing only web notes (PRJ-6)", async () => {
+    await mkdir(at("projects"), { recursive: true });
+    await mkdir(at("state"), { recursive: true });
+    const cite = ({ note: n, link: l }: { note: string; link: string }) => ({ note: n, link: l });
+    const proposal = (title: string, sources: { note: string; link: string }[]) => ({ title, reason: "Several notes point to one piece of work.", sources: sources.map(cite) });
+    const projects = [proposal("Web only", [web(1), web(2)]), proposal("Mixed", [web(1), src(3)])];
+    const counts = await ingestDrafts({ zakiFolder: zaki, handed: RUNS, types: TYPES, tasks: undefined, projects }, deps());
+    const file = JSON.parse(await readFile(at(`state/${PROPOSALS_FILE}`), "utf8")) as { proposals: ProjectProposal[] };
+    expect([counts.proposals, file.proposals.map((p) => [p.title, p.sources])]).toEqual([{ kept: 1, dropped: 1 }, [["Mixed", [cite(src(3))]]]]);
+  });
+});

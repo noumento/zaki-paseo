@@ -36,6 +36,11 @@ import { newEpisode } from "./server/episodes/turn";
 import type { Task } from "./shared/tasks";
 import { replaceStyleSections, writePeopleFile } from "./server/style/store";
 import { applyQuestionResult } from "./server/questions/store";
+import { writeStoredCalendar } from "./server/calendar/store";
+import { recordFailure, writeBrief } from "./server/meetings/store";
+import { localDate } from "./server/today/read";
+import { type CalendarDay, type CalendarEvent, calendarDayRpc, meetingRefOf } from "./shared/calendar";
+import { nodeStoreFs } from "./server/runs-store";
 
 // UI-24 (BT-5c/T-0151): Paseo's process call is replaced by a recording stand-in that refuses what Node's own
 // spawn refuses and answers 'spawn'; nothing in this file starts a program. Every other export is Paseo's own.
@@ -1103,7 +1108,7 @@ describe("the registered tasks.start and tasks.waiting RPCs", () => {
     ]);
   });
 
-  it.each([["tasks.start"], ["tasks.waiting"], ["today.read"], ["first-run.step"], ["runs.today"]])("%s refuses an input that fails its schema", async (name) => {
+  it.each([["tasks.start"], ["tasks.waiting"], ["today.read"], ["first-run.step"], ["runs.today"], ["calendar.day"]])("%s refuses an input that fails its schema", async (name) => {
     server.setSettingsValues("zaki", { folder: path.join(tmp, "Zaki") });
     const workspaces = createFakeWorkspaces();
     await expect(callWith(name, { id: "t-00000000a091", extra: 1 }, { paseo: workspaces.paseo })).rejects.toMatchObject({ name: "ZodError" });
@@ -1188,9 +1193,11 @@ describe("the registered scheduler", () => {
       await vi.waitFor(() => expect(errors.mock.calls.some((args) => String(args[0]) === "zaki-paseo: schedule: no round: " + CONNECTORS_UNREADABLE)).toBe(true));
       // T-0269 (TRU-4): the prepare step logs its own refusal beside the round's.
       await vi.waitFor(() => expect(errors.mock.calls.some((args) => String(args[0]).startsWith("zaki-paseo: schedule: no prepare run: "))).toBe(true));
+      await vi.waitFor(() => expect(errors.mock.calls.some((args) => String(args[0]).startsWith("zaki-paseo: schedule: no calendar pull: "))).toBe(true));
       const lines = errors.mock.calls.map((args) => String(args[0])).filter((line) => line.startsWith("zaki-paseo: schedule: "));
       expect([lines.sort(), PASEO.agents.create.mock.calls.length, fs.existsSync(zaki)]).toEqual([
-        ["zaki-paseo: schedule: no prepare run: the tasks could not be read", "zaki-paseo: schedule: no round: " + CONNECTORS_UNREADABLE],
+        // BT-6c/T-0295 (CAL-3): so does the calendar step.
+        ["zaki-paseo: schedule: no calendar pull: " + CONNECTORS_UNREADABLE, "zaki-paseo: schedule: no prepare run: the tasks could not be read", "zaki-paseo: schedule: no round: " + CONNECTORS_UNREADABLE],
         0,
         false,
       ]);
@@ -1273,6 +1280,226 @@ describe("the registered prepare step", () => {
       vi.stubEnv("PASEO_HOME", paseoHome.dir);
     }
   });
+});
+
+// BT-6c/T-0295 (CAL-1, CAL-3): the server entry gives the schedule and Refresh one real calendar runner. Home is a temporary
+// folder, so the work folder is under it; Paseo's create records the request and refuses, so no session starts.
+describe("the registered calendar pull", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("a tick and then Refresh each start a pull on the gather model in the calendar's work folder, and the stored pull says which", async () => {
+    const home = path.join(tmp, "home");
+    const zaki = path.join(tmp, "Zaki");
+    fs.mkdirSync(home);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const created: (string | undefined)[][] = [];
+    const paseo = {
+      agents: {
+        create: vi.fn(async (request: { cwd?: string; title?: string; config?: { provider?: string } }) => {
+          created.push([request.title, request.config?.provider, path.basename(request.cwd ?? "").replace(/[0-9a-f]{12}$/, "")]);
+          throw new Error("no session may start in this test");
+        }),
+      },
+    };
+    let stop = () => {};
+    try {
+      const fresh = createFakeServer();
+      stop = contribute(fresh);
+      fresh.setSettingsValues("zaki", { folder: zaki, sources: [], models: { gather: "claude/claude-haiku-5-5" } });
+      const handle = (name: string, context: unknown) => (fresh.handlers.get(name)!.handler as unknown as (input: unknown, context: unknown) => Promise<unknown>)({}, context);
+      expect(await handle("setup.run", {})).toMatchObject({ state: "ok" });
+      fs.writeFileSync(path.join(zaki, "state", "connectors.json"), JSON.stringify({ schema: 1, switchedOn: ["claude_ai_Alpha"], rulings: [] }));
+      const startedBy = () => JSON.parse(fs.readFileSync(path.join(zaki, "state", "calendar-alpha.json"), "utf8")).lastPull.startedBy;
+      const pulls = () => created.filter(([title]) => title?.startsWith("Zaki calendar"));
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      await handle("setup.status", { paseo });
+      vi.advanceTimersByTime(60 * 1000);
+      await vi.waitFor(() => expect(errors.mock.calls.some((args) => String(args[0]).startsWith("zaki-paseo: schedule: calendar alpha not started"))).toBe(true), { timeout: 5000 });
+      const first = [pulls().length, startedBy()];
+      const answer = await handle("calendar.refresh", { paseo });
+      expect([first, answer, startedBy(), pulls()]).toEqual([
+        [1, "schedule"],
+        { ok: true, pulls: [{ connector: "alpha", outcome: "refused", message: "The calendar read did not start: Paseo could not start it. Try again." }] },
+        "refresh",
+        Array(2).fill(["Zaki calendar: Alpha", "claude/claude-haiku-5-5", "calendar-alpha-"]),
+      ]);
+    } finally {
+      stop();
+      errors.mockRestore();
+      vi.unstubAllEnvs();
+      vi.stubEnv("PASEO_HOME", paseoHome.dir);
+    }
+  });
+});
+
+// BT-6c/T-0296 (CAL-5, MTG-5, TSK-16): the day read as the server entry registers it, over files the real stores wrote.
+describe("the registered day read", () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("calendar.day answers the stored event with its brief and its task's chat, and says a calendar is being read only while the Refresh started here runs", async () => {
+    const home = path.join(tmp, "home");
+    const zaki = path.join(tmp, "Zaki");
+    fs.mkdirSync(home);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-21T09:30:00.000Z") });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    let stop = () => {};
+    let endPull = () => {};
+    try {
+      const fresh = createFakeServer();
+      stop = contribute(fresh);
+      fresh.setSettingsValues("zaki", { folder: zaki, sources: [] });
+      const directory = createFakeAgentDirectory([fakeDirectoryEntry({ id: "agent-a", metadata: { "zaki-task": "t-00000000a296" } })]);
+      // Only the calendar's session waits; nothing else may start one.
+      const create = vi.fn((_request: unknown) => new Promise((_resolve, reject) => (endPull = () => reject(new Error("no session may start in this test")))));
+      const handle = (name: string, input: unknown) =>
+        (fresh.handlers.get(name)!.handler as unknown as (input: unknown, context: unknown) => Promise<unknown>)(input, { paseo: { agents: { ...directory.paseo.agents, create } } });
+      expect(await (fresh.handlers.get("setup.run")!.handler as unknown as (input: unknown, context: unknown) => Promise<unknown>)({}, {})).toMatchObject({ state: "ok" });
+      fs.writeFileSync(path.join(zaki, "state", "connectors.json"), JSON.stringify({ schema: 1, switchedOn: ["claude_ai_Alpha"], rulings: [] }));
+
+      const event = (id: string): CalendarEvent => ({
+        connector: "alpha", id, occurrence: null, title: "Meeting " + id, allDay: false, start: "2026-12-21T09:30:00.000Z", end: "2026-12-21T10:00:00.000Z", cancelled: false, myResponse: "accepted",
+        organiser: null, attendees: [{ name: "Ada", email: "ada@example.test", response: "accepted", me: true }, { name: "Bo", email: "bo@example.test", response: "none", me: false }],
+        attendeesLeftOut: 0, location: null, joinLink: null, description: null,
+      });
+      const [first, second] = [event("one"), event("two")];
+      const readAt = "2026-12-21T07:00:00.000Z";
+      await writeStoredCalendar(zaki, { schema: 1, connector: "alpha", readAt, events: [second, first], lastPull: null }, { fs: nodeStoreFs, now: () => new Date() });
+      const brief = { about: "The plan for spring.", whosComing: "Bo.", expected: "", links: [] };
+      const preparedAt = "2026-12-21T07:05:00.000Z";
+      await writeBrief(zaki, { event: first, preparedAt, brief, tasks: [] });
+      await recordFailure(zaki, meetingRefOf(second), "2026-12-21T07:10:00.000Z");
+      const today = localDate(new Date());
+      const meeting = { ...meetingRefOf(first), date: localDate(new Date(first.start)), title: first.title };
+      const task: Task = {
+        id: "t-00000000a296", title: "Send the deck", status: "in_progress", created: readAt, updated: readAt, due: null, sources: [], related: [], session: "agent-a", rejectReason: null,
+        rejectNote: null, project: null, proposed_project: null, meeting, brief: "", nextStep: "Attach the deck.",
+      };
+      expect(await writeTask(zaki, task)).toEqual({ ok: true });
+
+      const day = async () => (await handle("calendar.day", { offset: 0 })) as CalendarDay;
+      const before = await day();
+      expect(calendarDayRpc.output.safeParse(before).error).toBeUndefined();
+      expect([before.date, before.readAt, before.reading, before.events.map((row) => [row.event.id, row.brief, row.tasks])]).toEqual([
+        today,
+        readAt,
+        false,
+        [
+          ["one", { state: "ready", preparedAt, brief }, [{ taskId: "t-00000000a296", title: "Send the deck", status: "in_progress", agentId: "agent-a" }]],
+          ["two", { state: "failed", failedAt: "2026-12-21T07:10:00.000Z", last: null }, []],
+        ],
+      ]);
+
+      const refresh = handle("calendar.refresh", {});
+      await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(1), { timeout: 5000 });
+      const during = await day();
+      endPull();
+      await refresh;
+      const after = await day();
+      expect([during.reading, after.reading, after.calendars.map((row) => row.lastPull), after.events.map((row) => row.event.id)]).toEqual([true, false, ["failed"], ["one", "two"]]);
+    } finally {
+      endPull();
+      stop();
+      errors.mockRestore();
+      vi.unstubAllEnvs();
+      vi.stubEnv("PASEO_HOME", paseoHome.dir);
+    }
+  });
+});
+
+// BT-6c/T-0301 (MTG-1): the server entry hands every finished pull to the people research and then the preps, all three
+// the real ones. Home is a temporary folder; every session is a fake that writes at most the calendar's events file.
+describe("the registered meeting preps", () => {
+  /** Refresh through the entry; answers with the titles of the sessions made, in order. */
+  async function refreshed(options: { events: boolean; stopAt?: string; want: number; duringPrep?: (briefStates: () => Promise<unknown[]>) => Promise<void>; after?: (briefStates: () => Promise<unknown[]>) => Promise<void> }): Promise<string[]> {
+    const home = path.join(tmp, "home");
+    const zaki = path.join(tmp, "Zaki");
+    fs.mkdirSync(home);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Noon in the computer's zone, so the meeting an hour from now never crosses midnight. Only the date is fake.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 21, 12) });
+    const titles: string[] = [];
+    let stop = () => {};
+    let endPrep = () => {};
+    const prepEnds = options.duringPrep === undefined ? Promise.resolve() : new Promise<void>((resolve) => (endPrep = resolve));
+    const inAnHour = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+    const event = {
+      id: "evt-1", recurring: false, title: "Budget review", allDay: false, start: inAnHour(1), end: inAnHour(2), cancelled: false, myResponse: "accepted", organiser: null,
+      attendees: [{ name: "Dana Reed", email: "dana@example.test", response: "accepted", me: true }, { name: "Ana Cole", email: "ana@example.test", response: "none", me: false }],
+      location: null, joinLink: null, description: null,
+    };
+    const paseo = {
+      agents: {
+        create: async (request: { title?: string; prompt?: string }) => {
+          const title = request.title ?? "";
+          titles.push(title);
+          const value = (key: string) => new RegExp(`^${key}: (.+)$`, "m").exec(request.prompt ?? "")?.[1] ?? "";
+          if (options.events && title.startsWith("Zaki calendar")) fs.writeFileSync(value("events_file"), JSON.stringify({ status: "finished", run_id: value("run_id"), events: [event] }));
+          if (options.stopAt !== undefined && title.includes(options.stopAt)) stop();
+          const id = "agent-" + titles.length;
+          return { id, waitForFinish: async () => {
+              if (title === "Zaki meeting prep") await prepEnds;
+              return { status: "idle", final: { id, pendingPermissions: [] }, error: null };
+            }, reload: async () => null, archive: async () => ({ archivedAt: "2026-12-21T00:00:00.000Z" }) };
+        },
+      },
+    };
+    try {
+      const fresh = createFakeServer();
+      stop = contribute(fresh);
+      fresh.setSettingsValues("zaki", { folder: zaki, sources: [] });
+      const handle = (name: string, context: unknown, input: unknown = {}) => (fresh.handlers.get(name)!.handler as unknown as (input: unknown, context: unknown) => Promise<unknown>)(input, context);
+      const briefStates = async () => {
+        const day = (await handle("calendar.day", { paseo }, { offset: 0 })) as { events: { event: { id: string }; brief: { state: string } }[] };
+        return day.events.map((row) => [row.event.id, row.brief.state]);
+      };
+      expect(await handle("setup.run", {})).toMatchObject({ state: "ok" });
+      fs.writeFileSync(path.join(zaki, "state", "connectors.json"), JSON.stringify({ schema: 1, switchedOn: ["claude_ai_Alpha"], rulings: [] }));
+      await handle("calendar.refresh", { paseo });
+      const said = (text: string) => errors.mock.calls.filter((args) => String(args[0]).includes(text)).length;
+      await vi.waitFor(() => expect([titles.length, said("calendar: alpha pull")]).toEqual([options.want, 1]), { timeout: 5000 });
+      await options.duringPrep?.(briefStates);
+      endPrep();
+      if (options.events && options.stopAt === undefined) await vi.waitFor(() => expect(said("meetings: after pull")).toBe(1), { timeout: 5000 });
+      await options.after?.(briefStates);
+      // Long enough for a session that should not be made to show itself.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return titles;
+    } finally {
+      endPrep();
+      stop();
+      vi.useRealTimers();
+      errors.mockRestore();
+      vi.unstubAllEnvs();
+      vi.stubEnv("PASEO_HOME", paseoHome.dir);
+    }
+  }
+
+  it("a pull that succeeded is followed by the people research and then the prep", async () => {
+    expect(await refreshed({ events: true, want: 3 })).toEqual(["Zaki calendar: Alpha", "Zaki people research", "Zaki meeting prep"]);
+  }, 15_000);
+  it("calendar.day shows the prep the pull started as preparing until it ends (MTG-5)", async () => {
+    const seen: unknown[] = [];
+    const look = async (briefStates: () => Promise<unknown[]>) => void seen.push(await briefStates());
+    await refreshed({ events: true, want: 3, duringPrep: look, after: look });
+    expect(seen).toEqual([[["evt-1", "preparing"]], [["evt-1", "failed"]]]);
+  }, 15_000);
+  it("a pull that failed is followed by neither", async () => {
+    expect(await refreshed({ events: false, want: 1 })).toEqual(["Zaki calendar: Alpha"]);
+  }, 15_000);
+  it("no prep starts once the plugin has been unloaded", async () => {
+    expect(await refreshed({ events: true, stopAt: "Zaki people research", want: 2 })).toEqual(["Zaki calendar: Alpha", "Zaki people research"]);
+  }, 15_000);
 });
 
 // BT-2/T-0077: the create hook as the server entry registers it (IDX-5, US-BRN-5).

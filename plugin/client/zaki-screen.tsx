@@ -245,7 +245,19 @@ export function createZakiScreen(openSettings: () => void, workspaceLayout: Plug
             {!firstRunCovers && nav.page === null && nav.tab === "today" ? (
               // UI-4 (T-0131): Today, mounted only while it shows. Its status line and
               // Answer open the status page; "Sort now" opens Sort mode (UI-6, T-0134).
-              <TodayView navigation={navigation} today={today} schedule={schedule} onOpenStatus={() => setNav(openStatus)} onSortNow={() => setNav(openSort)} pageNeeds={pageNeeds} />
+              <TodayView
+                navigation={navigation}
+                today={today}
+                schedule={schedule}
+                onOpenStatus={() => setNav(openStatus)}
+                onSortNow={() => setNav(openSort)}
+                pageNeeds={pageNeeds}
+                onOpenPage={(slug, path) => openPage(slug, path)}
+                onOpenBrainPage={(type, name, title) => {
+                  setBrainOpen({ type, name, title });
+                  setNav((before) => selectTab(before, "brain"));
+                }}
+              />
             ) : null}
             <Place panel="open-page-line" nav={nav} gap={gap}>
               {openPageLine !== null ? <Text style={styles.text}>{openPageLine}</Text> : null}

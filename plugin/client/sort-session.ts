@@ -193,12 +193,12 @@ export function knownAuthor(author: string | null): string | null {
   return author === null || author.trim().toLowerCase() === "unknown" ? null : author;
 }
 
-/** Where the suggestion came from: its first source's tool (by name where his tools give one) and author. */
+/** Where the suggestion came from: its first source's tool (by name where his tools give one) and author, or its meeting's calendar when it has no source (TSK-16). */
 export function sourceParts(task: Task, names: Readonly<Record<string, string>>): { tool: string; author: string | null } {
-  const first = task.sources[0];
-  const sourceId = first.note.split("/")[1];
+  const first = task.sources.at(0);
+  const sourceId = first?.note.split("/")[1] ?? task.meeting?.connector ?? "";
   const tool = Object.hasOwn(names, sourceId) ? names[sourceId] : sourceId;
-  return { tool, author: knownAuthor(first.author) };
+  return { tool, author: knownAuthor(first?.author ?? null) };
 }
 
 /** The line under the quote: "Dot, Gmail", or the tool alone when the author is not known. */

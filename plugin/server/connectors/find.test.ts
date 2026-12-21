@@ -500,13 +500,13 @@ describe("the find's guardrail and registration", () => {
     expect([started, h.agents.count("create"), existsSync(at("connector-finds"))]).toEqual([{ ok: false, message: "WORK-SENTINEL" }, 0, false]);
   });
 
-  it("createFindDeps prepares the real find working folder outside the Zaki folder, with deny-only settings and no skill (SRC-12, SRC-3)", async () => {
+  it("createFindDeps prepares the real find working folder outside the Zaki folder, with deny and ask rules only and no skill (SRC-12, SRC-3; ask since BT-6c/T-0308)", async () => {
     const settings = createFakeServer().registerSettings({ id: "zaki", scope: "host" as const, version: 1, schema: zakiSettingsSchema });
     const deps = createFindDeps(settings, () => ({ ok: true, root }), root);
     const folder = workFolderFor(appDataFor(process.platform, root), "find-connectors");
     expect(await deps.prepareWorkFolder(zaki)).toEqual({ ok: true, folder });
     const parsed = JSON.parse(await readFile(path.join(folder, ".claude", "settings.json"), "utf8")) as { permissions: Record<string, unknown> };
-    expect([path.relative(zaki, folder).startsWith(".."), Object.keys(parsed.permissions), existsSync(path.join(folder, ".claude", "skills"))]).toEqual([true, ["deny"], false]);
+    expect([path.relative(zaki, folder).startsWith(".."), Object.keys(parsed.permissions), existsSync(path.join(folder, ".claude", "skills"))]).toEqual([true, ["deny", "ask"], false]);
   });
 
   it("registerFindRpcs registers exactly the find's start and status calls", () => {

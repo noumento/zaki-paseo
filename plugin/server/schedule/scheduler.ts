@@ -14,7 +14,7 @@ import type { ScheduleHeld, ScheduleSourceState, ScheduleStateOutput } from "../
 import { scheduleStateInputSchema } from "../../shared/schedule-rpc";
 import type { RunRecord } from "../../shared/gather";
 import type { ZakiSettings } from "../../shared/settings";
-import { CONNECTORS_UNREADABLE, openAsks, sourceIdFor } from "../../shared/connectors";
+import { CONNECTORS_UNREADABLE, holdsGathers, openAsks, sourceIdFor } from "../../shared/connectors";
 import { CANNOT_LIST_REASON } from "../../shared/gather-status";
 import { loadConnectors, readAsks, type ConnectorsStoreDeps } from "../connectors/store";
 import type { CompilePaseo, CompileRunner } from "../compile/run";
@@ -28,6 +28,8 @@ import { LEARNING_END_MINUTES, LEARNING_START_MINUTES, localDay, readWorkingSess
 import { readLearningNight, recordLearningNight } from "../learning/state";
 import { PREPARE_TIME_LIMIT_MS, type PreparePaseo, type PrepareRunner } from "../prepare/run";
 import { createPrepareStep, type PrepareStep } from "../prepare/schedule";
+import type { CalendarPaseo } from "../calendar/run";
+import { type CalendarStep, type CalendarStepDeps, createCalendarStep } from "../calendar/schedule";
 
 /** How often the scheduler looks for due work; shorter than any interval, so a change applies soon. */
 export const TICK_MS = 60 * 1000;
@@ -47,7 +49,7 @@ type SchedulerPaseo = GatherPaseo & CompilePaseo;
 type SourceId = string;
 
 /**
- * SCH-11: the switched-on connectors by source id, and those with an open ask (SRC-8), or the store's refusal.
+ * SCH-11: the switched-on connectors by source id, and those an open ask holds (SRC-8), or the store's refusal.
  */
 export type ScheduledConnectors = { ok: true; sources: string[]; waiting: string[] } | { ok: false; message: string };
 
@@ -61,7 +63,7 @@ export async function readScheduledConnectors(zakiFolder: string, settingsSource
   const asks = await readAsks(zakiFolder, deps.fs);
   // An asks file that cannot be read counts as an open ask for every connector (T-0121 lane note).
   if (asks.status !== "valid") return { ok: true, sources, waiting: sources };
-  const waitingServers = new Set(openAsks(asks.asks, view.rulings).map((ask) => ask.server));
+  const waitingServers = new Set(openAsks(asks.asks, view.rulings).filter(holdsGathers).map((ask) => ask.server));
   return { ok: true, sources, waiting: ids(view.switchedOn.filter((server) => waitingServers.has(server))) };
 }
 
@@ -81,6 +83,8 @@ export interface SchedulerDeps {
   learning: SchedulerLearningDeps;
   /** BT-5i/T-0269 (TRU-4): one prepare step per tick, never two at once (prepare/schedule.ts). */
   prepare: Pick<PrepareStep, "step">;
+  /** BT-6c/T-0295 (CAL-3): one calendar step per tick, which starts the pulls that are due (calendar/schedule.ts). */
+  calendar: Pick<CalendarStep, "step">;
 }
 
 /** BT-5g/T-0208 (DRM-1): what the nightly learning step reads and starts. */
@@ -119,7 +123,7 @@ function isPaseo(value: unknown): value is SchedulerPaseo {
 
 /**
  * SCH-11, SRC-8, GTH-15: why the schedule skips a switched-on connector, or null when it reads it on time. The one
- * decision both the round and schedule.state use (BT-5c/T-0160): a connector with an open ask waits for his answer;
+ * decision both the round and schedule.state use (BT-5c/T-0160): a connector an open ask holds waits for his answer;
  * one whose latest run ended with the fixed cannot-list sentence (the plugin's own, so a durable signal) is skipped
  * until a later run ends another way.
  */
@@ -264,7 +268,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     lastReason.delete("connectors");
     const due: SourceId[] = [];
     for (const source of connectors.sources) {
-      // SRC-8: a connector with an open ask is not gathered; the skip is logged once, again only when the
+      // SRC-8: a connector an open ask holds is not gathered; the skip is logged once, again only when the
       // reason changes or the ask closes.
       if (heldBy(connectors.waiting.includes(source), null) === "waiting") {
         note(source, `${source} skipped: ${WAITING_SKIP}`);
@@ -405,6 +409,17 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     lastReason.delete("prepare");
   }
 
+  // BT-6c/T-0295 (CAL-3): the calendar step in flight, apart from the others. It ends when its pulls have started, not when they end.
+  let calendarStep: Promise<void> | null = null;
+
+  /** CAL-3: one calendar step, with the settings read at this tick (SET-2). It keeps its own lines through note. */
+  async function calendarTick(held: SchedulerPaseo): Promise<void> {
+    const read = await deps.readSettings();
+    if (!read.ok) return note("calendar", "no calendar pull: " + read.message);
+    if (stopped) return;
+    await deps.calendar.step(read.settings, held as unknown as CalendarPaseo, () => !stopped, (key, line) => (line === null ? void lastReason.delete(key) : note(key, line)));
+  }
+
   /** The runner's refusal as a log line: its fixed skip words, or why it did not start. */
   function skipLine(message: string): string {
     const words = learningSkipWords(message);
@@ -429,6 +444,14 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           if (prepareStep === step) prepareStep = null;
         });
       prepareStep = step;
+    }
+    if (calendarStep === null) {
+      const step = calendarTick(paseo)
+        .catch((error) => note("calendar", "calendar step failed: " + describe(error)))
+        .finally(() => {
+          if (calendarStep === step) calendarStep = null;
+        });
+      calendarStep = step;
     }
     if (round !== null) return note("round", "round skipped: the previous round is still going");
     lastReason.delete("round");
@@ -487,6 +510,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       await round;
       await learningStep;
       await prepareStep;
+      await calendarStep;
     },
   };
 }
@@ -498,6 +522,7 @@ export function createSchedulerDeps(
   compile: SchedulerDeps["compile"],
   learning: Pick<SchedulerLearningDeps, "runner" | "catchUp" | "timeZone">,
   prepare: { runner: Pick<PrepareRunner, "run"> },
+  calendar: Pick<CalendarStepDeps, "runner">,
 ): SchedulerDeps {
   return {
     readSettings: base.readSettings,
@@ -553,5 +578,6 @@ export function createSchedulerDeps(
       limitMs: PREPARE_TIME_LIMIT_MS,
       log: (line) => base.log(PREFIX + line),
     }),
+    calendar: createCalendarStep({ resolveFolder: base.resolveFolder, runner: calendar.runner, store: { fs: base.storeFs, now: base.now } }),
   };
 }

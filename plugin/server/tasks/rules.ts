@@ -54,14 +54,15 @@ export function ruleValue(text: string): string {
 
 /**
  * The rule line for a rejection, without its "- " prefix: the date (UTC), the reason, the task's title,
- * the first source's author ("unknown" when it has none) and source id, and his note in quotes.
+ * the first source's author ("unknown" when it has none) and source id, and his note in quotes. A meeting's task
+ * with no source (TSK-16) gives its calendar's connector as the source id.
  */
 export function formatRuleLine(task: Task, reason: RuleReason, note: string | null, now: Date): string {
-  const first = task.sources[0];
-  const author = first.author === null ? "" : ruleValue(first.author);
+  const first = task.sources.at(0);
+  const author = first === undefined || first.author === null ? "" : ruleValue(first.author);
   const cleanNote = note === null ? "" : ruleValue(note);
   // A task note path is sources/{source id}/{run id}/{note}; the task schema admits no other shape.
-  const source = ruleValue(first.note.split("/")[1] ?? "");
+  const source = ruleValue((first === undefined ? task.meeting?.connector : first.note.split("/")[1]) ?? "");
   return [
     ruleValue(now.toISOString().slice(0, 10)),
     REASON_LABELS[reason],

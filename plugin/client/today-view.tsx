@@ -8,15 +8,17 @@
  * BT-5c/T-0159 (UI-4, UI-12, UI-19): beside the briefing, a YOUR BRAIN column (the short state words with their dot,
  * the last brain update from latestCompile, the next read); on a narrow window it stacks under the briefing. The foot's
  * status line is grey words with a dot that open the status page, and names what needs him.
+ * BT-6c/T-0297 (UI-29): the day's calendar sits in that column above YOUR BRAIN; an opened meeting lies beside it.
  */
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { latestCompileRpc } from "../shared/compile-rpc";
 import { scheduleStateRpc, type ScheduleStateOutput } from "../shared/schedule-rpc";
 import { tasksStartRpc } from "../shared/tasks-rpc";
 import { type TodayReadOutput, todayReadRpc } from "../shared/today-rpc";
+import { CalendarPanel, MeetingBeside, useCalendar } from "./calendar-view";
 import { unreachableLine } from "./failure-lines";
 import { latestRequestGate } from "./run-labels";
 import { chatLine, startRefusalLine } from "./task-labels";
@@ -44,6 +46,7 @@ import {
   todayNeedsBeyondTasks,
   todayView,
 } from "./today-labels";
+import { taskStates } from "./tasks-list";
 import { TrustCards, useTrustCards } from "./trust-cards";
 import { trustCardsNeedHim } from "./trust-card-labels";
 import { Button, Column, Columns, ReadingColumn, Row, SectionHeader, SkeletonRows, StateDot, useLook } from "./ui/components";
@@ -132,8 +135,8 @@ export function useSchedule(): ScheduleStateOutput | null {
   return schedule;
 }
 
-/** UI-19: the YOUR BRAIN column's width, as the status page's side column. */
-export const BRAIN_COLUMN_WIDTH = 300;
+/** UI-19, UI-29: the side column's width, wide enough for the calendar above YOUR BRAIN. */
+export const BRAIN_COLUMN_WIDTH = 372;
 const FOOT_STYLE = { flexDirection: "row", alignItems: "center", gap: SPACE.s, alignSelf: "flex-start" } as const;
 
 /**
@@ -207,6 +210,9 @@ export function TodayView(props: {
   onSortNow: () => void;
   /** T-0145 (UI-25): what the status page's cards say needs him (Zaki's folder, a failed read). */
   pageNeeds?: PageNeeds | null;
+  /** UI-29: where a link in a meeting's brief opens: a project page, or a page of the brain. */
+  onOpenPage: (slug: string, path: string) => void;
+  onOpenBrainPage: (type: string, name: string, title: string) => void;
 }) {
   const look = useLook();
   const { styles, colors } = look;
@@ -223,6 +229,8 @@ export function TodayView(props: {
   const trustCards = useTrustCards();
   // BT-5g/T-0213 (TTY-6): his addresses card, shown once while Zaki's guess waits and there is no me.md.
   const me = useMe();
+  // BT-6c/T-0297 (UI-29): held here, so the day shown survives Today's own loading and refusals.
+  const calendar = useCalendar({ onOpenPage: props.onOpenPage, onOpenBrainPage: props.onOpenBrainPage, navigation: props.navigation }, today.refresh);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const alive = useRef(true);
@@ -269,6 +277,7 @@ export function TodayView(props: {
   const now = new Date();
   const read = today.answer !== null && today.answer.ok ? today.answer : null;
   const page = props.pageNeeds ?? null;
+  const states = taskStates(today.answer);
   // T-0145: the status page's cards (Zaki's folder, a failed read) say Needs you here too; T-0159 names the cause.
   const foot = footStatus(today, schedule, now, page);
   const column = brainColumn(today, schedule, lastUpdate, now, page);
@@ -282,6 +291,7 @@ export function TodayView(props: {
   // UI-4, UI-19 (T-0159): YOUR BRAIN beside the briefing; the short state words, since the foot carries the sentence.
   const brain = (
     <Column width={BRAIN_COLUMN_WIDTH}>
+      <CalendarPanel calendar={calendar} now={now} states={states} />
       <View style={{ gap: SPACE.s }}>
         <SectionHeader title="Your brain" />
         <View style={{ flexDirection: "row", alignItems: "center", gap: SPACE.s }}>
@@ -294,9 +304,16 @@ export function TodayView(props: {
     </Column>
   );
 
+  // UI-29: both layouts below show an opened meeting beside the calendar.
+  const withMeeting = (columns: ReactNode) => (
+    <MeetingBeside calendar={calendar} panelWidth={BRAIN_COLUMN_WIDTH} now={now} states={states}>
+      {columns}
+    </MeetingBeside>
+  );
+
   if (today.answer === null || !today.answer.ok) {
     const line = today.answer !== null && !today.answer.ok ? refusalLine(today.answer) : today.error;
-    return (
+    return withMeeting(
       <Columns>
         <Column>
           <View style={{ gap: SPACE.m }}>
@@ -305,7 +322,7 @@ export function TodayView(props: {
           </View>
         </Column>
         {brain}
-      </Columns>
+      </Columns>,
     );
   }
 
@@ -318,7 +335,7 @@ export function TodayView(props: {
     row.action !== null ? (
       <Button label={row.action.label} accessibilityLabel={row.action.label + ": " + row.title} disabled={busy} onPress={() => press(row.action as TodayAction)} />
     ) : null;
-  return (
+  return withMeeting(
     <Columns>
       <Column>
         <ReadingColumn>
@@ -405,6 +422,6 @@ export function TodayView(props: {
         </ReadingColumn>
       </Column>
       {brain}
-    </Columns>
+    </Columns>,
   );
 }

@@ -70,6 +70,27 @@ function placeOf(read: TodayRead, taskId: string): { sections: string[]; state: 
   return { sections, state: entry === undefined ? "absent" : entry.state };
 }
 
+describe("TSK-16: a meeting's task with no source on Today", () => {
+  const meeting = { connector: "outlook", event: "evt-1", occurrence: null, date: "2026-12-22", title: "Budget review" };
+
+  it("classifyToday labels it with the meeting's connector, and by name when that connector is switched on", () => {
+    const tasks = [task(1, { due: due(TODAY), sources: [], meeting }), task(2, { status: "triage", sources: [], meeting })];
+    const labels = [["claude_ai_Outlook"], []].map((switchedOn) => {
+      const { read } = classifyToday(inputs({ tasks, switchedOn }));
+      return [read.needsYou.rows.map((row) => row.kind === "todo" && row.source), read.suggestions.sources];
+    });
+    expect(labels).toEqual([
+      [["Outlook"], ["Outlook"]],
+      [["outlook"], ["outlook"]],
+    ]);
+  });
+
+  it("classifyToday keeps the source's label when a meeting's task has a source", () => {
+    const { read } = classifyToday(inputs({ tasks: [task(1, { due: due(TODAY), meeting })] }));
+    expect(read.needsYou.rows.map((row) => row.kind === "todo" && row.source)).toEqual(["gmail"]);
+  });
+});
+
 describe("UI-3: each set's members and exclusions", () => {
   // Every arm holds the subject (task 1) beside an unrelated in-progress task that is running (task 9), so a
   // classifier that put everything in one place could not pass.

@@ -30,6 +30,11 @@
 // today + 1 day (a date written without a zone can read as tomorrow; a sender sets a message's date, so a later date
 // is outside). A note with no readable date counts as outside. A draft that adds to an existing task, named or found by a
 // shared source, is not affected. When today cannot be read, no draft creates a task.
+//
+// BT-6c/T-0299 (PPL-4): a source that is a web note (a people search's, PPL-2) is removed from every draft and proposal
+// right after its shape is parsed, so a web note is never the source that starts, joins or dates a task. A draft or a
+// proposal left with no source is dropped. Only the citation is removed: keeping a web note's words out of a draft's
+// text rests on the compile skill.
 import { constants, promises as fsp } from "node:fs";
 import path from "node:path";
 import { MAX_PROJECT_PROPOSALS, projectProposalDraftSchema, proposalListSchema, taskDraftListSchema, taskDraftSchema, type TaskDraft } from "../../shared/compile-result";
@@ -108,6 +113,12 @@ export async function readActiveTaskTypes(zakiFolder: string, list: ListTaskType
 }
 
 type DraftSource = Omit<TaskSource, "author">;
+
+/** PPL-2: the source id of the notes a web search for a person left. */
+const WEB_NOTES_SOURCE = "web";
+
+/** PPL-4: the sources that are not web notes, judged by the note path's source id, which the draft schemas hold in place. */
+const withoutWebNotes = <T extends { note: string }>(sources: readonly T[]): T[] => sources.filter((s) => s.note.split("/")[1] !== WEB_NOTES_SOURCE);
 
 /** The statuses a merge may add sources to (TSK-4). */
 const OPEN: ReadonlySet<Task["status"]> = new Set(["triage", "todo", "in_progress"]);
@@ -326,7 +337,9 @@ async function keepProposals(
     try {
       const parsed = projectProposalDraftSchema.safeParse(raw);
       if (!parsed.success) continue;
-      const { title, reason, sources } = parsed.data;
+      const { title, reason } = parsed.data;
+      const sources = withoutWebNotes(parsed.data.sources);
+      if (sources.length === 0) continue;
       if (holdsSecret(title) || holdsSecret(reason) || sources.some((s) => holdsSecret(s.link))) continue;
       if (taken.has(foldName(title))) continue;
       let notesOk = true;
@@ -414,7 +427,8 @@ async function ingestOne(
   const parsed = taskDraftSchema.safeParse(raw);
   if (!parsed.success) return "dropped";
   const draft: TaskDraft = parsed.data;
-  const sources = await checkedSources(store, realRoot, input, draft.sources, deps.timeZone);
+  // PPL-4: a draft left with no source is dropped below, by the merge or by the suggestion window.
+  const sources = await checkedSources(store, realRoot, input, withoutWebNotes(draft.sources), deps.timeZone);
   if (sources === null) return "dropped";
   // TSK-4 / US-TSK-4: a rejected task does not come back from the same source, whatever the draft says.
   if (tasks.some((task) => task.status === "rejected" && shares(task, sources))) return "dropped";

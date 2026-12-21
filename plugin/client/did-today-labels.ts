@@ -2,6 +2,7 @@
 // functions, so tests reach them. The answer is parsed against its schema here before any time is shown: an answer
 // that does not parse shows one sentence and no time, never a wrong one. Times are his clock ("19:43"); a failure
 // says only that it failed (the tool's own row above says why), so no server text and no path reaches the list.
+import { WEB_SOURCE } from "../shared/connectors";
 import { type RunsTodayEntry, runsTodayOutputSchema } from "../shared/runs-rpc";
 import { PAGE_NOTES_SOURCE } from "../shared/tasks";
 import { withoutPaths } from "./status-labels";
@@ -50,9 +51,10 @@ export function todayOffset(now: Date, offset: Offset): number {
   return offset(new Date(midnight));
 }
 
-/** A tool as the page names it; his project pages; any other source is "a tool" (a source id is never shown). */
+/** A tool as the page names it; his project pages; the web; any other source is "a tool" (a source id is never shown). */
 function toolName(source: string, names: ReadonlyMap<string, string>): string {
   if (source === PAGE_NOTES_SOURCE) return "your project pages";
+  if (source === WEB_SOURCE) return "the web";
   return names.get(source) ?? "a tool";
 }
 

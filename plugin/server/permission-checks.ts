@@ -88,6 +88,34 @@ export async function isLoneFileOrMissing(target: string, fs: WriteCheckFs): Pro
   }
 }
 
+/** A folder the plugin made: as the plugin named it, and by the real path the plugin read when it made it. */
+export interface OwnFolder {
+  folder: string;
+  realFolder: string;
+}
+
+/**
+ * Whether a path a session chose is exactly the file `name` directly in a folder the plugin made, and that file is
+ * missing or a plain file with no other name. Throws any file error other than "missing" for the caller to report.
+ */
+export async function isOwnFile(target: unknown, name: string, own: OwnFolder, fs: WriteCheckFs = nodeWriteCheckFs): Promise<boolean> {
+  if (typeof target !== "string" || !isFullFilePath(target)) return false;
+  if (path.basename(target) !== name) return false;
+  // No lookup of a path the session chose until its text is inside the folder (isNamedInside).
+  if (!isNamedInside(target, [own.folder, own.realFolder])) return false;
+  let realParent: string;
+  try {
+    realParent = await fs.realpath(path.dirname(target));
+  } catch (error) {
+    // A folder that does not exist cannot be the plugin's folder, which the plugin made.
+    if (isMissing(error)) return false;
+    throw error;
+  }
+  // The parent's real path must EQUAL the folder's, so a folder inside it or a linked folder is refused.
+  if (path.relative(own.realFolder, realParent) !== "") return false;
+  return isLoneFileOrMissing(target, fs);
+}
+
 /** A one-time allow: no permission update, so Claude's "always allow" suggestions never apply and
  * no settings file is written; no changed input, so Paseo passes the request's own input on. */
 export function allowResponse(): PermissionResponse {

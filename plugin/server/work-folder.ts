@@ -3,8 +3,8 @@
 // gather, onboarding and find-connectors sessions start in a folder the plugin makes OUTSIDE the Zaki folder,
 // where every read and write of the Zaki folder is asked and reaches the job's judge (T-0120 (d), measured in a
 // throwaway folder; to be confirmed in the walk). Reads inside this folder are still not asked, so it holds only
-// what the job needs: the shared deny rules (no allow list, so no rule the plugin writes allows a connector tool
-// or a read) and the job's skill, byte for byte the registry's templates. A job that needs no connector (the learning
+// what the job needs: its settings (the shared deny rules and no allow list, so no rule the plugin writes allows a
+// connector tool or a read) and the job's skill, byte for byte the registry's templates. A job that needs no connector (the learning
 // run, and the dry run and prepare run below) also denies every MCP tool with one rule, mcp__*: T-0252 measured that a deny in the
 // work folder's settings beats an allow in his own Claude Code settings and leaves the tool absent from the session,
 // and that this one rule removes his claude.ai connectors and Paseo's own mcp__paseo__ tools (BT-5i/T-0266).
@@ -12,8 +12,14 @@
 // each of them by name too (BT-5i/T-0272). Every job denies the tools that reach past the folder through the shared
 // deny rules (BT-5i/T-0273).
 //
-// The folder is <app data>/zaki-paseo/sessions/<job>-<12 hex of the sha256 of its files>: one per job type and
-// template content, so a plugin upgrade starts in a fresh folder and an older one is left as it is. The app-data
+// A session can read every other file of its folder, one another session of the same job is writing included. A job whose
+// sessions must not see each other's files gives each a `part`, and so a folder of its own (the calendar pull: one per
+// connector, BT-6c/T-0295 rt1 S3). The next session with that part reuses the folder, so the caller first deletes what the
+// last one wrote there.
+//
+// The folder is <app data>/zaki-paseo/sessions/<job>-<12 hex of the sha256 of its files>, or <job>-<part>-<the same 12 hex>
+// for a job with a part: one per job type, part and template content, so a plugin upgrade starts in a fresh folder and an
+// older one is left as it is. The app-data
 // folder is the platform's per-user one: it is not cleaned under a running session as a temporary folder is.
 //
 // Before each run the plugin checks the folder lies outside the Zaki folder by real path, in both directions,
@@ -28,13 +34,15 @@ import { runIdSchema } from "../shared/gather";
 import { isInside, resolveExisting } from "./folder";
 import { checkPrepareInputs, PREPARE_OUTPUT_FOLDER, prepareSkillFolder, type PrepareInputFile, type PrepareSkill } from "./prepare/request";
 import { checkDraftFiles, DRY_RUN_SKILL_FOLDER, type DraftFile } from "./skills/dry-run/request";
+import { CALENDAR_SKILL_PATH } from "./templates/calendar-skill";
 import { SHARED_DENY_RULES } from "./templates/claude-settings";
 import { GATHER_SKILL_PATH } from "./templates/gather-skill";
 import { LEARNING_SKILL_PATH } from "./templates/learning-skill";
 import { ONBOARDING_SKILL_PATH } from "./templates/onboarding-skill";
+import { PREP_SKILL_PATH } from "./templates/prep-skill";
 import { TEMPLATES, type TemplateRegistry } from "./templates/registry";
 
-export type WorkJob = "gather" | "onboarding" | "find-connectors" | "learning" | "prepare";
+export type WorkJob = "gather" | "onboarding" | "find-connectors" | "learning" | "prepare" | "research" | "calendar" | "prep";
 
 export interface WorkFile {
   /** Relative to the working folder, forward slashes only. */
@@ -44,27 +52,159 @@ export interface WorkFile {
 
 const SETTINGS_PATH = ".claude/settings.json";
 
-/** The working folder's Claude Code settings: the shared deny rules only. */
-export const WORK_SETTINGS_BODY = JSON.stringify({ permissions: { deny: SHARED_DENY_RULES } }, null, 2) + "\n";
-
 /** The one deny rule that removes every MCP tool from a session (BT-5i/T-0266, measured by T-0252). */
 const NO_MCP_TOOLS_RULE = "mcp__*";
 
 /** The tools that list and read a connected server's resources, which mcp__* does not name (BT-5i/T-0272). */
 const MCP_RESOURCE_TOOLS = ["ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool"];
 
-/** The settings of a job that needs no connector: the shared deny rules, the MCP deny and the resource tools, no allow list. */
+/** Paseo's own tools, which no background job uses (MTG-2; BT-6c/T-0308 for gather, onboarding and the find). */
+const PASEO_TOOLS_RULE = "mcp__paseo__*";
+
+/**
+ * BT-6c/T-0308 (SRC-12): tools no background job uses. Each job's judge refuses every one of them when it is asked;
+ * denying them also stops the ones that may run without asking. Read and Edit are never denied: their rules also govern Write (measured by T-0298 for Read).
+ */
+const UNUSED_TOOLS = [
+  ...["LSP", "Agent", "Task", "Monitor", "Workflow", "Artifact", "SendUserFile"],
+  ...["CronCreate", "CronDelete", "CronList", "NotebookEdit", "ReportFindings", "SavePlugin", "ScheduleWakeup", "TaskStop"],
+];
+
+/** File searches, denied to the jobs whose judge never approves one (gather, onboarding, find, calendar). */
+const FILE_SEARCH_TOOLS = ["Glob", "Grep"];
+
+/**
+ * Denied only to the jobs that call no connector tool. The four that do keep it (orchestrator's ruling, BT-6c/T-0308):
+ * it may be what follows a slow connector call, and their judges refuse it when it is asked. Not measured.
+ */
+const MCP_TASK_TOOL = "McpTaskCheck";
+
+/**
+ * The settings of a job that needs no connector (learning, prepare and the dry run): the shared deny rules, the MCP deny,
+ * the resource tools and the unused tools, no allow list, and Claude Code's own memory off (BT-6c/T-0308: not measured).
+ */
 export const NO_MCP_WORK_SETTINGS_BODY =
-  JSON.stringify({ permissions: { deny: [...SHARED_DENY_RULES, NO_MCP_TOOLS_RULE, ...MCP_RESOURCE_TOOLS] } }, null, 2) + "\n";
+  JSON.stringify(
+    { permissions: { deny: [...SHARED_DENY_RULES, NO_MCP_TOOLS_RULE, ...MCP_RESOURCE_TOOLS, ...UNUSED_TOOLS, MCP_TASK_TOOL] }, autoMemoryEnabled: false },
+    null,
+    2,
+  ) + "\n";
+
+/**
+ * BT-6c/T-0308 (SRC-12): gather and onboarding read through her connectors. Paseo's own tools, the resource tools, the
+ * unused tools and the file searches are denied; every other MCP tool is asked, so a tool allowed only in her own Claude
+ * Code settings still reaches the judge (an ask beats her allow: measured for WebSearch only, T-0298). No allow rule, and
+ * Claude Code's own memory off (not measured).
+ */
+export const CONNECTOR_WORK_SETTINGS_BODY =
+  JSON.stringify(
+    {
+      permissions: { deny: [...SHARED_DENY_RULES, PASEO_TOOLS_RULE, ...MCP_RESOURCE_TOOLS, ...UNUSED_TOOLS, ...FILE_SEARCH_TOOLS], ask: [NO_MCP_TOOLS_RULE] },
+      autoMemoryEnabled: false,
+    },
+    null,
+    2,
+  ) + "\n";
+
+/**
+ * BT-6c/T-0308 (SRC-3, SRC-12): the find lists connector tools with ToolSearch and writes one file, so every MCP tool stays
+ * offered but asked, and it also has no use for a skill or for McpTaskCheck. Memory off (not measured).
+ */
+export const FIND_WORK_SETTINGS_BODY =
+  JSON.stringify(
+    {
+      permissions: {
+        deny: [...SHARED_DENY_RULES, PASEO_TOOLS_RULE, ...MCP_RESOURCE_TOOLS, ...UNUSED_TOOLS, ...FILE_SEARCH_TOOLS, "Skill", MCP_TASK_TOOL],
+        ask: [NO_MCP_TOOLS_RULE],
+      },
+      autoMemoryEnabled: false,
+    },
+    null,
+    2,
+  ) + "\n";
+
+/**
+ * BT-6c/T-0298 (PPL-2): tools the people-research session has no use for; the second row is what a live session still
+ * had beside the first (Claude Code 2.1.354). Two unused tools are left out because their rules also govern Write, which
+ * the session needs for its result file: Read, whose deny refused that Write in the live session, and Edit. Both are
+ * asked, and the judge refuses them.
+ */
+const RESEARCH_UNUSED_TOOLS = [
+  ...["Glob", "Grep", "LSP", "Skill", "Agent", "Task", "Monitor", "Workflow", "Artifact", "SendUserFile"],
+  ...["CronCreate", "CronDelete", "CronList", "McpTaskCheck", "NotebookEdit", "ReportFindings", "SavePlugin", "ScheduleWakeup", "TaskStop"],
+];
+
+/**
+ * The people-research settings (PPL-2): the shared deny rules without WebSearch, the one exception any job has, then
+ * every MCP tool and the unused tools. No allow rule, and an ask rule for the search, for reading and for writing. Measured
+ * (Claude Code 2.1.354): each of the three is asked, a read inside the session's own folder included, and an allow rule
+ * of her own for WebSearch does not skip the judge. For Read, Edit and Write that last part is documented, not measured,
+ * and a Write may be asked by the default mode alone. A session loads her own Claude Code settings too, so her
+ * connectors, memory, hooks and CLAUDE.md files are switched off here.
+ */
+export const RESEARCH_SETTINGS_BODY =
+  JSON.stringify(
+    {
+      permissions: {
+        deny: [...SHARED_DENY_RULES.filter((rule) => rule !== "WebSearch"), NO_MCP_TOOLS_RULE, ...MCP_RESOURCE_TOOLS, ...RESEARCH_UNUSED_TOOLS],
+        ask: ["WebSearch", "Read", "Edit", "Write"],
+        blockReadsOutsideWorkingDirectories: true,
+        blockWritesOutsideWorkingDirectories: true,
+      },
+      disableClaudeAiConnectors: true,
+      autoMemoryEnabled: false,
+      disableAllHooks: true,
+      claudeMdExcludes: ["**"],
+    },
+    null,
+    2,
+  ) + "\n";
+
+/**
+ * BT-6c/T-0295 (CAL-1): the calendar pull reads through her connectors, so it cannot deny every MCP tool. It denies the
+ * resource tools and Paseo's own tools by name, and asks for every other MCP tool, so an allow in her own Claude Code
+ * settings should not skip the pull's judge. That an ask rule beats such an allow is Claude Code's documented order, not
+ * measured here (ruling Q3).
+ * Known limit: the shared deny rules name every calendar tool of one connector, its reads included, so that connector's
+ * calendar cannot be read and it is marked "no calendar" (rt1 S4; whether to change that is the Human's decision).
+ */
+export const CALENDAR_WORK_SETTINGS_BODY =
+  JSON.stringify(
+    {
+      // BT-6c/T-0308: the unused tools and the file searches, which this judge never approves, and memory off (not measured).
+      permissions: { deny: [...SHARED_DENY_RULES, PASEO_TOOLS_RULE, ...MCP_RESOURCE_TOOLS, ...UNUSED_TOOLS, ...FILE_SEARCH_TOOLS], ask: [NO_MCP_TOOLS_RULE] },
+      autoMemoryEnabled: false,
+    },
+    null,
+    2,
+  ) + "\n";
+
+/**
+ * BT-6c/T-0300 (MTG-2): the meeting prep's settings. It uses her connectors, so it denies Paseo's own tools and the
+ * three resource tools by name rather than every MCP tool. The ask rule is meant to bring every connector tool to the
+ * judge even where her own Claude Code settings allow it; that has not been measured.
+ * Claude Code's own memory is off, so one prep cannot leave text that the meeting's next prep loads (not measured).
+ */
+export const PREP_WORK_SETTINGS_BODY =
+  JSON.stringify(
+    // BT-6c/T-0308: the unused tools too. Glob and Grep stay: this judge approves them for brain reads.
+    { permissions: { deny: [...SHARED_DENY_RULES, PASEO_TOOLS_RULE, ...MCP_RESOURCE_TOOLS, ...UNUSED_TOOLS], ask: [NO_MCP_TOOLS_RULE] }, autoMemoryEnabled: false },
+    null,
+    2,
+  ) + "\n";
 
 /** Each job's settings. Gather and onboarding read through his connectors; the find lists them with ToolSearch. */
 const SETTINGS_OF: Record<WorkJob, string> = {
-  gather: WORK_SETTINGS_BODY,
-  onboarding: WORK_SETTINGS_BODY,
-  "find-connectors": WORK_SETTINGS_BODY,
+  gather: CONNECTOR_WORK_SETTINGS_BODY,
+  onboarding: CONNECTOR_WORK_SETTINGS_BODY,
+  "find-connectors": FIND_WORK_SETTINGS_BODY,
   learning: NO_MCP_WORK_SETTINGS_BODY,
   // BT-5i/T-0261 (TRU-4, TRU-5): the prepare run reads only the copies the plugin places in its own folder.
   prepare: NO_MCP_WORK_SETTINGS_BODY,
+  research: RESEARCH_SETTINGS_BODY,
+  // BT-6c/T-0295 (CAL-1): the calendar pull.
+  calendar: CALENDAR_WORK_SETTINGS_BODY,
+  prep: PREP_WORK_SETTINGS_BODY,
 };
 
 /** Every job the settings table declares: the shared-folder jobs, and the prepare run, whose own folder takes these settings. */
@@ -79,6 +219,11 @@ const SKILL_OF: Record<WorkJob, string | null> = {
   learning: LEARNING_SKILL_PATH,
   // Each prepare run gets its own fresh folder (preparePrepareFolder), with these settings and the plugin's copies.
   prepare: null,
+  research: null,
+  // BT-6c/T-0295 (CAL-1): the calendar pull, started outside the Zaki folder like gather.
+  calendar: CALENDAR_SKILL_PATH,
+  // MTG-2 (BT-6c/T-0300).
+  prep: PREP_SKILL_PATH,
 };
 
 /** The per-user app-data folder: Application Support on macOS, AppData\Local on Windows, .local/share elsewhere. */
@@ -101,14 +246,18 @@ export function workFilesFor(job: WorkJob, registry: TemplateRegistry = TEMPLATE
   return files;
 }
 
-/** The folders the plugin makes under the app-data folder, down to the working folder. */
-function workLevels(job: WorkJob, registry: TemplateRegistry): string[] {
+/** The shape of a part: one plain path segment, the same name on a disk that ignores letter case. */
+const WORK_PART = /^[a-z0-9-]{1,64}$/;
+
+/** The folders the plugin makes under the app-data folder, down to the working folder. Throws for a part of another shape. */
+function workLevels(job: WorkJob, registry: TemplateRegistry, part?: string): string[] {
+  if (part !== undefined && !WORK_PART.test(part)) throw new Error("The part of a work folder's name is not valid");
   const digest = createHash("sha256").update(JSON.stringify(workFilesFor(job, registry)), "utf8").digest("hex").slice(0, 12);
-  return ["zaki-paseo", "sessions", `${job}-${digest}`];
+  return ["zaki-paseo", "sessions", part === undefined ? `${job}-${digest}` : `${job}-${part}-${digest}`];
 }
 
-export function workFolderFor(appData: string, job: WorkJob, registry: TemplateRegistry = TEMPLATES): string {
-  return path.join(appData, ...workLevels(job, registry));
+export function workFolderFor(appData: string, job: WorkJob, registry: TemplateRegistry = TEMPLATES, part?: string): string {
+  return path.join(appData, ...workLevels(job, registry, part));
 }
 
 /** The file operations a prepare uses; a test replaces one to fault it. */
@@ -144,6 +293,8 @@ export interface PrepareWorkFolderInput {
   /** How refusals name the job: "Gather", "Onboarding", "Finding connectors". */
   title: string;
   log(line: string): void;
+  /** Gives this session's folder its own name, 1 to 64 of a-z, 0-9 and hyphens; the job's shared folder when unset. */
+  part?: string;
   registry?: TemplateRegistry;
   fs?: Partial<WorkFolderFs>;
 }
@@ -184,12 +335,13 @@ export function inWorkFolderQueue<T>(folder: string, work: () => Promise<T>): Pr
  * on Windows prepares of one folder that overlapped refused to start (CI run 47681257729), so they never overlap.
  */
 export async function prepareWorkFolder(input: PrepareWorkFolderInput): Promise<WorkFolderResult> {
-  return inWorkFolderQueue(workFolderFor(input.appData, input.job, input.registry), () => prepareNow(input));
+  if (input.part !== undefined && !WORK_PART.test(input.part)) return { ok: false, message: `${input.title} did not start: its work folder's name is not valid.` };
+  return inWorkFolderQueue(workFolderFor(input.appData, input.job, input.registry, input.part), () => prepareNow(input));
 }
 
 async function prepareNow(input: PrepareWorkFolderInput): Promise<WorkFolderResult> {
   const registry = input.registry ?? TEMPLATES;
-  const made = await makeFolder(input, workLevels(input.job, registry), workFilesFor(input.job, registry), false);
+  const made = await makeFolder(input, workLevels(input.job, registry, input.part), workFilesFor(input.job, registry), false);
   return made.ok ? { ok: true, folder: made.folder } : made;
 }
 
@@ -387,4 +539,31 @@ export async function preparePrepareFolder(input: PreparePrepareFolderInput): Pr
   const skillFiles = skill === null ? [] : skill.files.map((file) => ({ path: `${prepareSkillFolder(skill.slug)}/${file.path}`, content: file.content }));
   const files: WorkFile[] = [...workFilesFor("prepare"), ...input.inputs.map((file) => ({ path: file.path, content: file.content })), ...skillFiles];
   return makeFolder({ ...input, title: PREPARE_TITLE }, ["zaki-paseo", "prepare-runs", input.runId], files, true, [PREPARE_OUTPUT_FOLDER]);
+}
+
+// BT-6c/T-0298 (PPL-2): the people-research run's own work folder, one per run, <app data>/zaki-paseo/research-runs/<run
+// id>. It holds the research job's settings and nothing else; the session writes its one result file beside them
+// (people/permission.ts). The run folder must be new; every other check is the shared folder's.
+
+const RESEARCH_TITLE = "The people research";
+
+export interface PrepareResearchFolderInput {
+  /** The resolved Zaki folder (SET-3). */
+  zakiFolder: string;
+  /** appDataFor's answer for this machine. */
+  appData: string;
+  /** The run id, which names its folder. */
+  runId: string;
+  log(line: string): void;
+  fs?: Partial<WorkFolderFs>;
+}
+
+export function researchRunFolderFor(appData: string, runId: string): string {
+  return path.join(appData, "zaki-paseo", "research-runs", runId);
+}
+
+/** Makes and checks one people-research run's fresh folder outside the Zaki folder. */
+export async function prepareResearchFolder(input: PrepareResearchFolderInput): Promise<DryRunFolderResult> {
+  if (!runIdSchema.safeParse(input.runId).success) return { ok: false, message: `${RESEARCH_TITLE} did not start: its run id is not valid.` };
+  return makeFolder({ ...input, title: RESEARCH_TITLE }, ["zaki-paseo", "research-runs", input.runId], workFilesFor("research"), true);
 }

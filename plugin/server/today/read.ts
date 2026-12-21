@@ -69,7 +69,7 @@ export interface TodayInputs {
 export type Classified = { read: TodayRead; states: ReadonlyMap<string, TodayState | null> };
 
 /** The listed session the task names, only when that session names the task back (the two-way bind). */
-function boundAgent(task: Task, sessions: ReadonlyMap<string, ListedAgent>): ListedAgent | undefined {
+export function boundAgent(task: Task, sessions: ReadonlyMap<string, ListedAgent>): ListedAgent | undefined {
   const agent = task.session === null ? undefined : sessions.get(task.session);
   return agent !== undefined && agent.metadata?.[TASK_METADATA_KEY] === task.id ? agent : undefined;
 }
@@ -90,8 +90,8 @@ function stateOf(task: Task, sessions: ReadonlyMap<string, ListedAgent>, today: 
 }
 
 function sourceLabel(task: Task, switchedOn: readonly string[]): string {
-  // The note is sources/{source id}/{run id}/{file}; the schema holds that shape.
-  const sourceId = task.sources[0].note.split("/")[1];
+  // The note is sources/{source id}/{run id}/{file}; the schema holds that shape. A task with no source has a meeting (TSK-16).
+  const sourceId = task.sources.at(0)?.note.split("/")[1] ?? task.meeting?.connector ?? "";
   const server = switchedOn.find((name) => sourceIdFor(name) === sourceId);
   return server === undefined ? sourceId : connectorLabel(server);
 }

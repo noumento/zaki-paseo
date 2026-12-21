@@ -4,6 +4,7 @@ import {
   DEFAULT_LEARNING_MODEL,
   MODEL_CHOICES,
   PROVISIONAL_GATHER_MODEL,
+  PROVISIONAL_PREP_MODEL,
   migrateZakiSettings,
   zakiSettings,
   zakiSettingsSchema,
@@ -12,10 +13,12 @@ import {
 const VALID = {
   folder: "",
   gatherIntervalHours: 3,
-  models: { gather: "claude/claude-haiku-5-5", compile: "claude/claude-sonnet-5-5", learning: "claude/claude-sonnet-5-5" },
+  models: { gather: "claude/claude-haiku-5-5", compile: "claude/claude-sonnet-5-5", learning: "claude/claude-sonnet-5-5", prep: "claude/claude-opus-5-5" },
   sources: ["notion"],
   learnFromWork: true,
   prepareRunsPerDay: 3,
+  calendarIntervalHours: 5,
+  webLookup: false,
 };
 
 describe("zakiSettingsSchema (SET-1)", () => {
@@ -23,10 +26,12 @@ describe("zakiSettingsSchema (SET-1)", () => {
     expect(zakiSettingsSchema.parse({})).toEqual({
       folder: "",
       gatherIntervalHours: 3,
-      models: { gather: PROVISIONAL_GATHER_MODEL, compile: DEFAULT_COMPILE_MODEL, learning: "claude/claude-sonnet-5-5" },
+      models: { gather: PROVISIONAL_GATHER_MODEL, compile: DEFAULT_COMPILE_MODEL, learning: "claude/claude-sonnet-5-5", prep: "claude/claude-sonnet-5-5" },
       sources: ["notion"],
       learnFromWork: true,
       prepareRunsPerDay: 2,
+      calendarIntervalHours: 3,
+      webLookup: true,
     });
   });
 
@@ -56,7 +61,7 @@ describe("zakiSettingsSchema (SET-1)", () => {
 
   it("zakiSettingsSchema accepts a compile model when models carries one beside gather (SET-5)", () => {
     const opus = { ...VALID, models: { gather: "claude/claude-haiku-5-5", compile: "claude/claude-opus-5-5" } };
-    expect(zakiSettingsSchema.parse(opus)).toEqual({ ...opus, models: { ...opus.models, learning: "claude/claude-sonnet-5-5" } });
+    expect(zakiSettingsSchema.parse(opus)).toEqual({ ...opus, models: { ...opus.models, learning: "claude/claude-sonnet-5-5", prep: "claude/claude-sonnet-5-5" } });
   });
 
   it("zakiSettingsSchema accepts every listed choice as the compile model (SET-5)", () => {
@@ -69,6 +74,7 @@ describe("zakiSettingsSchema (SET-1)", () => {
       gather: "claude/claude-opus-5-5",
       compile: "claude/claude-sonnet-5-5",
       learning: "claude/claude-sonnet-5-5",
+      prep: "claude/claude-sonnet-5-5",
     });
   });
 
@@ -101,8 +107,8 @@ describe("zakiSettingsSchema (SET-1)", () => {
   });
 
   it("zakiSettingsSchema holds exactly the configuration fields when its shape is listed (ARC-2)", () => {
-    expect(Object.keys(zakiSettingsSchema.shape)).toEqual(["folder", "gatherIntervalHours", "models", "sources", "learnFromWork", "prepareRunsPerDay"]);
-    expect(Object.keys(zakiSettingsSchema.shape.models.unwrap().shape)).toEqual(["gather", "compile", "learning"]);
+    expect(Object.keys(zakiSettingsSchema.shape)).toEqual(["folder", "gatherIntervalHours", "models", "sources", "learnFromWork", "prepareRunsPerDay", "calendarIntervalHours", "webLookup"]);
+    expect(Object.keys(zakiSettingsSchema.shape.models.unwrap().shape)).toEqual(["gather", "compile", "learning", "prep"]);
   });
 });
 
@@ -137,7 +143,7 @@ describe("zakiSettings definition", () => {
     expect({ id: zakiSettings.id, scope: zakiSettings.scope, version: zakiSettings.version }).toEqual({
       id: "zaki",
       scope: "host",
-      version: 5,
+      version: 6,
     });
   });
 
@@ -163,10 +169,12 @@ describe("migrateZakiSettings (SET-5)", () => {
     expect(migrateZakiSettings(V1_EVERY_FIELD, 1)).toEqual({
       folder: "/Users/someone/Elsewhere",
       gatherIntervalHours: 7,
-      models: { gather: "claude/claude-opus-5-5", compile: "claude/claude-sonnet-5-5", learning: "claude/claude-sonnet-5-5" },
+      models: { gather: "claude/claude-opus-5-5", compile: "claude/claude-sonnet-5-5", learning: "claude/claude-sonnet-5-5", prep: "claude/claude-sonnet-5-5" },
       sources: [],
       learnFromWork: true,
       prepareRunsPerDay: 2,
+      calendarIntervalHours: 3,
+      webLookup: true,
     });
   });
 
@@ -174,10 +182,12 @@ describe("migrateZakiSettings (SET-5)", () => {
     expect(migrateZakiSettings({}, 1)).toEqual({
       folder: "",
       gatherIntervalHours: 3,
-      models: { gather: "claude/claude-haiku-5-5", compile: "claude/claude-sonnet-5-5", learning: "claude/claude-sonnet-5-5" },
+      models: { gather: "claude/claude-haiku-5-5", compile: "claude/claude-sonnet-5-5", learning: "claude/claude-sonnet-5-5", prep: "claude/claude-sonnet-5-5" },
       sources: ["notion"],
       learnFromWork: true,
       prepareRunsPerDay: 2,
+      calendarIntervalHours: 3,
+      webLookup: true,
     });
   });
 
@@ -202,8 +212,8 @@ describe("migrateZakiSettings (SET-5)", () => {
     expect(() => migrateZakiSettings(V1_EVERY_FIELD, 0)).toThrow("Zaki settings version 0 cannot be migrated");
   });
 
-  it("migrateZakiSettings refuses with a message naming the version when the stored version is 5", () => {
-    expect(() => migrateZakiSettings(V2_EVERY_FIELD, 5)).toThrow("Zaki settings version 5 cannot be migrated");
+  it("migrateZakiSettings refuses with a message naming the version when the stored version is 6", () => {
+    expect(() => migrateZakiSettings(V2_EVERY_FIELD, 6)).toThrow("Zaki settings version 6 cannot be migrated");
   });
 });
 
@@ -220,10 +230,12 @@ describe("migrateZakiSettings from version 2 (EPI-7)", () => {
     expect(migrateZakiSettings(V2_EVERY_FIELD, 2)).toEqual({
       folder: "/Users/someone/Elsewhere",
       gatherIntervalHours: 7,
-      models: { gather: "claude/claude-opus-5-5", compile: "claude/claude-fable-5-2", learning: "claude/claude-sonnet-5-5" },
+      models: { gather: "claude/claude-opus-5-5", compile: "claude/claude-fable-5-2", learning: "claude/claude-sonnet-5-5", prep: "claude/claude-sonnet-5-5" },
       sources: [],
       learnFromWork: true,
       prepareRunsPerDay: 2,
+      calendarIntervalHours: 3,
+      webLookup: true,
     });
   });
 
@@ -262,10 +274,12 @@ describe("the learning model (AGT-5, settings version 4)", () => {
     expect(migrateZakiSettings(V3_EVERY_FIELD, 3)).toEqual({
       folder: "/Users/someone/Elsewhere",
       gatherIntervalHours: 7,
-      models: { gather: "claude/claude-opus-5-5", compile: "claude/claude-fable-5-2", learning: "claude/claude-sonnet-5-5" },
+      models: { gather: "claude/claude-opus-5-5", compile: "claude/claude-fable-5-2", learning: "claude/claude-sonnet-5-5", prep: "claude/claude-sonnet-5-5" },
       sources: [],
       learnFromWork: false,
       prepareRunsPerDay: 2,
+      calendarIntervalHours: 3,
+      webLookup: true,
     });
   });
 
@@ -273,10 +287,12 @@ describe("the learning model (AGT-5, settings version 4)", () => {
     expect(migrateZakiSettings({}, 3)).toEqual({
       folder: "",
       gatherIntervalHours: 3,
-      models: { gather: "claude/claude-haiku-5-5", compile: "claude/claude-sonnet-5-5", learning: "claude/claude-sonnet-5-5" },
+      models: { gather: "claude/claude-haiku-5-5", compile: "claude/claude-sonnet-5-5", learning: "claude/claude-sonnet-5-5", prep: "claude/claude-sonnet-5-5" },
       sources: ["notion"],
       learnFromWork: true,
       prepareRunsPerDay: 2,
+      calendarIntervalHours: 3,
+      webLookup: true,
     });
   });
 
@@ -316,7 +332,13 @@ describe("prepare runs a day (TRU-4, SET, settings version 5)", () => {
   });
 
   it("migrateZakiSettings keeps every version 4 value and writes 2 prepare runs a day", () => {
-    expect(migrateZakiSettings(V4_EVERY_FIELD, 4)).toEqual({ ...V4_EVERY_FIELD, prepareRunsPerDay: 2 });
+    expect(migrateZakiSettings(V4_EVERY_FIELD, 4)).toEqual({
+      ...V4_EVERY_FIELD,
+      models: { ...V4_EVERY_FIELD.models, prep: "claude/claude-sonnet-5-5" },
+      prepareRunsPerDay: 2,
+      calendarIntervalHours: 3,
+      webLookup: true,
+    });
   });
 
   it("migrateZakiSettings gives the version 5 defaults when the version 4 document is empty", () => {
@@ -330,5 +352,72 @@ describe("prepare runs a day (TRU-4, SET, settings version 5)", () => {
   it("migrateZakiSettings output passes the version 5 schema unchanged when every version 4 field was set", () => {
     const migrated = migrateZakiSettings(V4_EVERY_FIELD, 4);
     expect(zakiSettingsSchema.parse(migrated)).toEqual(migrated);
+  });
+});
+
+// BT-6c/T-0294 (SET-6): the calendar interval, the prep model and "Look people up on the web", in settings version 6.
+const V5_EVERY_FIELD = { ...V4_EVERY_FIELD, prepareRunsPerDay: 4 };
+
+describe("the calendar settings (SET-6, settings version 6)", () => {
+  it("zakiSettingsSchema reads the calendar every 3 hours, prepares with Sonnet and looks people up when nothing is stored", () => {
+    const read = zakiSettingsSchema.parse({});
+    expect([read.calendarIntervalHours, read.models.prep, read.webLookup]).toEqual([3, "claude/claude-sonnet-5-5", true]);
+  });
+
+  it("PROVISIONAL_PREP_MODEL is Sonnet until MTG-6 is measured", () => {
+    expect(PROVISIONAL_PREP_MODEL).toBe("claude/claude-sonnet-5-5");
+  });
+
+  it("zakiSettingsSchema accepts a calendar interval of 1 and 24 hours (the bounds)", () => {
+    expect([1, 24].map((n) => zakiSettingsSchema.parse({ ...VALID, calendarIntervalHours: n }).calendarIntervalHours)).toEqual([1, 24]);
+  });
+
+  it.each([
+    ["0", 0],
+    ["25", 25],
+    ["2.5", 2.5],
+    ['the string "3"', "3"],
+    ["null", null],
+  ])("zakiSettingsSchema refuses a calendar interval of %s, never coercing it", (_, value) => {
+    expect(zakiSettingsSchema.safeParse({ ...VALID, calendarIntervalHours: value }).success).toBe(false);
+  });
+
+  it.each([
+    ['the string "true"', "true"],
+    ["the number 1", 1],
+    ["null", null],
+  ])("zakiSettingsSchema refuses web lookups set to %s, never coercing it", (_, value) => {
+    expect(zakiSettingsSchema.safeParse({ ...VALID, webLookup: value }).success).toBe(false);
+  });
+
+  it("zakiSettingsSchema accepts every listed choice as the prep model and refuses an unlisted one", () => {
+    const accepted = [...MODEL_CHOICES.map((choice) => choice.id), "claude/unknown"].map((id) => zakiSettingsSchema.safeParse({ ...VALID, models: { ...VALID.models, prep: id } }).success);
+    expect(accepted).toEqual([true, true, true, true, false]);
+  });
+
+  it("migrateZakiSettings keeps every version 5 value and adds the three calendar settings", () => {
+    expect(migrateZakiSettings(V5_EVERY_FIELD, 5)).toEqual({
+      folder: "/Users/someone/Elsewhere",
+      gatherIntervalHours: 7,
+      models: { gather: "claude/claude-opus-5-5", compile: "claude/claude-fable-5-2", learning: "claude/claude-haiku-5-5", prep: "claude/claude-sonnet-5-5" },
+      sources: [],
+      learnFromWork: false,
+      prepareRunsPerDay: 4,
+      calendarIntervalHours: 3,
+      webLookup: true,
+    });
+  });
+
+  it("migrateZakiSettings gives the version 6 defaults when the version 5 document is empty", () => {
+    expect(migrateZakiSettings({}, 5)).toEqual(zakiSettingsSchema.parse({}));
+  });
+
+  it.each([
+    ["a calendar interval", { ...V5_EVERY_FIELD, calendarIntervalHours: 5 }],
+    ["web lookups", { ...V5_EVERY_FIELD, webLookup: false }],
+    ["a prep model", { ...V5_EVERY_FIELD, models: { ...V5_EVERY_FIELD.models, prep: "claude/claude-opus-5-5" } }],
+    ["a prepare-runs value out of range", { ...V5_EVERY_FIELD, prepareRunsPerDay: 6 }],
+  ])("migrateZakiSettings refuses a version 5 document holding %s", (_, values) => {
+    expect(() => migrateZakiSettings(values, 5)).toThrow();
   });
 });
