@@ -45,6 +45,31 @@ describe("sort keys (UI-8)", () => {
     ]);
   });
 
+  // BT-6d/T-0314 (UI-34): while the Later panel is open, Enter on Sort's own view takes In a bit and Escape closes the
+  // panel; Enter on a focused chip is left to that chip. Not yet measured reaching the view in Paseo (the walk proves it).
+  it("sort keys take In a bit on Enter pressed on the view and close on Escape only while the Later panel is open", () => {
+    const VIEW = { node: "view" };
+    const CHIP = { node: "chip" };
+    const later = { ...open, laterOpen: true };
+    const on = (key: string, target: unknown, over: object = {}) => ({ key, target, currentTarget: VIEW, ...over });
+    expect([
+      keyAction(on("Enter", VIEW), later),
+      keyAction(on("Enter", CHIP), later),
+      keyAction({ key: "Enter" }, later),
+      keyAction(on("Escape", CHIP), later),
+      keyAction(on("Escape", VIEW), later),
+      // Paseo's web view: the key in nativeEvent, the targets on the synthetic event.
+      keyAction({ key: "Enter", target: VIEW, currentTarget: VIEW, nativeEvent: { key: "Enter" } }, later),
+      keyAction(on("Enter", VIEW), open),
+      keyAction(on("Escape", VIEW), open),
+      ["z", "k", "l", "n", "u"].map((key) => keyAction(on(key, CHIP), later)),
+      keyAction(on("Enter", VIEW, { shiftKey: true }), later),
+      keyAction(on("Escape", VIEW, { repeat: true }), later),
+      keyAction(on("Enter", VIEW), { ...later, choosing: true }),
+      keyAction(on("Escape", VIEW), { ...later, busy: true }),
+    ]).toEqual(["later", null, null, "close", "close", "later", null, null, ["hand", "keep", "later", "not_for_me", "undo"], null, null, null, null]);
+  });
+
   it("sort focus tracker takes focus back only when focus was inside Sort mode and nothing moved it out when a card changes", () => {
     const steps: boolean[] = [];
     const tracker = focusTracker();

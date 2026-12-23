@@ -125,8 +125,11 @@ export type TasksRejectOutput = z.output<typeof tasksRejectRpc.output>;
 // undoes; the server decides from the status in the task file, and the rule line it removes is the one
 // this process recorded when it wrote it, never a line or a path from the client.
 
-/** UI-7: the actions that can be undone. Keep is undone from To do, Not for me from rejected; both go back to Triage. */
-export const UNDO_ACTIONS = ["keep", "not_for_me"] as const;
+/**
+ * UI-7: the actions that can be undone. Keep is undone from To do, Not for me from rejected; both go back to Triage.
+ * Later with a day (TSK-18, BT-6d/T-0310) is undone from a suggestion that is set aside: its come-back day is removed.
+ */
+export const UNDO_ACTIONS = ["keep", "not_for_me", "later"] as const;
 
 /** Fixed refusal sentence for tasks.undo; the screen shows `message` exactly as sent. */
 export const TASK_UNDO_REFUSALS = {
@@ -175,6 +178,8 @@ export const TASK_START_REFUSALS = {
   "project-not-startable":
     "This task's project is archived or no longer exists. Unarchive the project or change the task's project, then press Hand to Zaki again.",
   "workspace-elsewhere": "Paseo opened this project in a different folder than Zaki expected, so Zaki did not open a chat for the task.",
+  // BT-6d/T-0315 (UI-35): a chase-up asked for a task the file does not show back with no reply yet.
+  "chase-up-not-allowed": "Zaki can draft a chase-up only for a task that came back with no reply yet.",
 } as const;
 export type TaskStartRefusalReason = keyof typeof TASK_START_REFUSALS;
 const startRefusal = <R extends TaskStartRefusalReason>(reason: R) =>
@@ -189,7 +194,8 @@ export function taskSessionTitle(title: string): string {
 
 export const tasksStartRpc = defineRpc({
   name: "tasks.start",
-  input: z.strictObject({ id: taskIdSchema }),
+  /** UI-35 (BT-6d/T-0315): chaseUp asks for the chase-up Start; only true, and the server decides from the file. */
+  input: z.strictObject({ id: taskIdSchema, chaseUp: z.literal(true).optional() }),
   output: z.union([
     z.strictObject({
       ok: z.literal(true),
@@ -205,6 +211,7 @@ export const tasksStartRpc = defineRpc({
     startRefusal("create-failed"),
     startRefusal("project-not-startable"),
     startRefusal("workspace-elsewhere"),
+    startRefusal("chase-up-not-allowed"),
     /** AGT-2: a credential variable is set in Paseo's environment; the message names it, never its value. */
     z.strictObject({ ok: z.literal(false), reason: z.literal("credentials-set"), message: z.string() }),
     taskRefusalSchema,
@@ -252,3 +259,56 @@ export const tasksSetProjectRpc = defineRpc({
 });
 
 export type TasksSetProjectOutput = z.output<typeof tasksSetProjectRpc.output>;
+
+// BT-6d/T-0310 (TSK-17, TSK-18): set a task aside until a day, optionally waiting to hear from someone, and bring it
+// back. The server decides from the task file (its status, and for a task in progress whether its chat has finished);
+// the client sends the id, the day and the watch, never a status.
+
+/** Fixed refusal sentences for tasks.set-aside and tasks.bring-back; the screen shows `message` exactly as sent. */
+export const TASK_COME_BACK_REFUSALS = {
+  "set-aside-rejected": "A task marked Not for me cannot be set aside. Press Back to suggestions first.",
+  "set-aside-chat-running": "Zaki's chat on this task is still going. Set it aside once the chat has finished.",
+  "come-back-too-soon": "Choose a day after today for this task to come back.",
+  "come-back-too-far": "Choose a day within the next year for this task to come back.",
+  "watch-invalid": "Who you are waiting to hear from must fit on one line of at most 80 characters.",
+  "sessions-unavailable": "Zaki could not check whether this task's chat has finished, so it was not set aside. Try again in a moment.",
+  "bring-back-not-allowed": "This task is not waiting to come back, so there is nothing to bring back.",
+} as const;
+export type TaskComeBackRefusalReason = keyof typeof TASK_COME_BACK_REFUSALS;
+const comeBackRefusal = <R extends TaskComeBackRefusalReason>(reason: R) =>
+  z.strictObject({ ok: z.literal(false), reason: z.literal(reason), message: z.literal(TASK_COME_BACK_REFUSALS[reason]) });
+
+/** The most characters of the watch as typed, before the server trims it and checks it against TSK-17's 80. */
+export const WATCH_INPUT_MAX = 400;
+
+export const tasksSetAsideRpc = defineRpc({
+  name: "tasks.set-aside",
+  input: z.strictObject({ id: taskIdSchema, on: z.iso.date(), watch: z.string().max(WATCH_INPUT_MAX).nullable() }),
+  output: z.union([
+    z.strictObject({ ok: z.literal(true), task: taskSchema }),
+    comeBackRefusal("set-aside-rejected"),
+    comeBackRefusal("set-aside-chat-running"),
+    comeBackRefusal("come-back-too-soon"),
+    comeBackRefusal("come-back-too-far"),
+    comeBackRefusal("watch-invalid"),
+    comeBackRefusal("sessions-unavailable"),
+    taskRefusalSchema,
+    taskUnreadableSchema,
+    taskUnwritableSchema,
+  ]),
+});
+
+export const tasksBringBackRpc = defineRpc({
+  name: "tasks.bring-back",
+  input: z.strictObject({ id: taskIdSchema }),
+  output: z.union([
+    z.strictObject({ ok: z.literal(true), task: taskSchema }),
+    comeBackRefusal("bring-back-not-allowed"),
+    taskRefusalSchema,
+    taskUnreadableSchema,
+    taskUnwritableSchema,
+  ]),
+});
+
+export type TasksSetAsideOutput = z.output<typeof tasksSetAsideRpc.output>;
+export type TasksBringBackOutput = z.output<typeof tasksBringBackRpc.output>;

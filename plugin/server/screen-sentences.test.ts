@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ASKS_UNREADABLE, CONNECTORS_UNREADABLE } from "../shared/connectors";
 import { CONNECTOR_REFUSALS, FOUND_REFUSALS, FOUND_UNREADABLE } from "../shared/connectors-rpc";
 import { zakiSettingsSchema } from "../shared/settings";
-import { TASK_ACTION_REFUSALS, TASK_SET_PROJECT_REFUSALS, TASK_START_REFUSALS, TASK_UNDO_REFUSALS, UNDO_SENTENCES } from "../shared/tasks-rpc";
+import { TASK_ACTION_REFUSALS, TASK_COME_BACK_REFUSALS, TASK_SET_PROJECT_REFUSALS, TASK_START_REFUSALS, TASK_UNDO_REFUSALS, UNDO_SENTENCES } from "../shared/tasks-rpc";
 import { buildFindRequest } from "./connectors/find";
 import { checkClaudeCredentials } from "./env-guard";
 import { buildGatherRequest } from "./gather/request";
@@ -98,6 +98,7 @@ const TABLES: [string, () => string[]][] = [
   ["UNDO_SENTENCES and TASK_UNDO_REFUSALS", () => [...Object.values(UNDO_SENTENCES), ...Object.values(TASK_UNDO_REFUSALS)]],
   ["TASK_START_REFUSALS", () => Object.values(TASK_START_REFUSALS)],
   ["TASK_SET_PROJECT_REFUSALS", () => Object.values(TASK_SET_PROJECT_REFUSALS)],
+  ["TASK_COME_BACK_REFUSALS (BT-6d/T-0310)", () => Object.values(TASK_COME_BACK_REFUSALS)],
   ["CONNECTORS_UNREADABLE and ASKS_UNREADABLE", () => [CONNECTORS_UNREADABLE, ASKS_UNREADABLE]],
   ["CONNECTOR_REFUSALS", () => Object.values(CONNECTOR_REFUSALS)],
   ["FOUND_REFUSALS and FOUND_UNREADABLE", () => [...Object.values(FOUND_REFUSALS), FOUND_UNREADABLE]],
@@ -156,7 +157,17 @@ describe("server sentences on his screen, word for word (T-0166, UI-2)", () => {
       "This task's project is archived or no longer exists. Unarchive the project or change the task's project, then press Hand to Zaki again.",
     ],
     ["workspace-elsewhere", () => TASK_START_REFUSALS["workspace-elsewhere"], "Paseo opened this project in a different folder than Zaki expected, so Zaki did not open a chat for the task."],
+    // BT-6d/T-0315 (UI-35): the chase-up refusal as the orchestrator ruled it (R3).
+    ["chase-up-not-allowed", () => TASK_START_REFUSALS["chase-up-not-allowed"], "Zaki can draft a chase-up only for a task that came back with no reply yet."],
     ["set-project-rejected", () => TASK_SET_PROJECT_REFUSALS["set-project-rejected"], "A task marked Not for me cannot be given a project. Press Back to suggestions first."],
+    // BT-6d/T-0310 (TSK-18): the seven come-back sentences as the orchestrator approved them (R5).
+    ["set-aside-rejected", () => TASK_COME_BACK_REFUSALS["set-aside-rejected"], "A task marked Not for me cannot be set aside. Press Back to suggestions first."],
+    ["set-aside-chat-running", () => TASK_COME_BACK_REFUSALS["set-aside-chat-running"], "Zaki's chat on this task is still going. Set it aside once the chat has finished."],
+    ["come-back-too-soon", () => TASK_COME_BACK_REFUSALS["come-back-too-soon"], "Choose a day after today for this task to come back."],
+    ["come-back-too-far", () => TASK_COME_BACK_REFUSALS["come-back-too-far"], "Choose a day within the next year for this task to come back."],
+    ["watch-invalid", () => TASK_COME_BACK_REFUSALS["watch-invalid"], "Who you are waiting to hear from must fit on one line of at most 80 characters."],
+    ["sessions-unavailable", () => TASK_COME_BACK_REFUSALS["sessions-unavailable"], "Zaki could not check whether this task's chat has finished, so it was not set aside. Try again in a moment."],
+    ["bring-back-not-allowed", () => TASK_COME_BACK_REFUSALS["bring-back-not-allowed"], "This task is not waiting to come back, so there is nothing to bring back."],
     ["CONNECTORS_UNREADABLE", () => CONNECTORS_UNREADABLE, "Zaki cannot read the file where it keeps your tool switches and your answers. Until it is fixed, Zaki reads none of your tools."],
     ["ASKS_UNREADABLE", () => ASKS_UNREADABLE, "Zaki cannot read the file where it keeps the questions waiting for your answer. Until it is fixed, you cannot answer them."],
     [

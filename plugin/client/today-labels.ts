@@ -6,6 +6,7 @@
 import type { LatestCompileOutput } from "../shared/compile-rpc";
 import type { ScheduleStateOutput } from "../shared/schedule-rpc";
 import type { TodayAskRow, TodayRead, TodayReadOutput, TodaySessionRow, TodayTodoRow } from "../shared/today-rpc";
+import { backLine } from "./come-back-labels";
 import { compileStatusLine } from "./compile-view";
 import { unreadableFileLine } from "./failure-lines";
 import { cardSummary } from "./sort-session";
@@ -50,6 +51,8 @@ export interface TodayRowView {
   mark: TodayMark;
   due: DueChip | null;
   action: TodayAction | null;
+  /** UI-33: why the task is back (backLine); absent when it is not back. */
+  back?: string;
 }
 export type TodaySectionId = "needs-you" | "zaki-on-it" | "ready-to-review";
 export interface TodaySectionView {
@@ -75,6 +78,8 @@ export interface TodayView {
   allEmpty: string | null;
   end: string;
   done: string;
+  /** UI-33: the quiet line naming how many tasks are coming back; absent when none are. */
+  comingBack?: string;
 }
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -180,7 +185,9 @@ export function rowView(row: TodayTodoRow | TodaySessionRow | TodayAskRow, secti
       : row.agentId !== null
         ? { kind: "open-chat", label: sectionId === "ready-to-review" ? TODAY_WORDS.review : TODAY_WORDS.openChat, agentId: row.agentId }
         : null;
-  return { key: row.taskId, title: row.title, why: row.why, meta: row.source + " · " + taskAge(row, now, today), mark, due: dueChip(row.due, today), action };
+  // UI-33: a back to-do row says why it is back; any other row has no back line.
+  const back = row.kind === "todo" && row.back !== undefined ? { back: backLine(row.back) } : {};
+  return { key: row.taskId, title: row.title, why: row.why, meta: row.source + " · " + taskAge(row, now, today), mark, due: dueChip(row.due, today), action, ...back };
 }
 
 function section(
@@ -206,11 +213,19 @@ function section(
 /** The banner's second line: how sorting goes, with no estimate of time. */
 const BANNER_SUBTITLE = "Sort them one at a time: Keep, Hand to Zaki, Later or Not for me.";
 
+/** UI-33: the quiet line at Today's end, its number the length of the server's coming-back list; absent at none. */
+export function comingBackLine(ids: readonly string[]): string | undefined {
+  const n = ids.length;
+  if (n === 0) return undefined;
+  return n === 1 ? "1 task is coming back later. See it under Coming back on Tasks." : n + " tasks are coming back later. See them under Coming back on Tasks.";
+}
+
 /** Today from one today.read answer (UI-4). Every count is the server's. `elsewhere`: see countsSentence. */
 export function todayView(read: TodayRead, now: Date, elsewhere = false): TodayView {
   const needs = read.needsYou.count;
   const ready = read.readyToReview.count;
   const allEmpty = needs === 0 && read.zakiOnIt.count === 0 && ready === 0;
+  const comingBack = comingBackLine(read.comingBack.ids);
   return {
     greeting: greeting(now),
     date: dateLine(read.today),
@@ -230,6 +245,7 @@ export function todayView(read: TodayRead, now: Date, elsewhere = false): TodayV
     allEmpty: allEmpty ? nothingNeedsYou(elsewhere) + ", Zaki is not working on anything, and nothing is waiting for your review." : null,
     end: TODAY_WORDS.end,
     done: doneLine(read.doneToday.count),
+    ...(comingBack === undefined ? {} : { comingBack }),
   };
 }
 

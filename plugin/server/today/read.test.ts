@@ -271,13 +271,14 @@ describe("UI-3: counts equal their lists", () => {
 
 describe("UI-3: the server refuses rather than send a count that disagrees with its list", () => {
   type Mutate = (read: TodayRead) => TodayRead;
-  const bump = <K extends "needsYou" | "zakiOnIt" | "readyToReview" | "suggestions" | "doneToday">(key: K): Mutate => (read) => ({ ...read, [key]: { ...read[key], count: read[key].count + 1 } });
+  const bump = <K extends "needsYou" | "zakiOnIt" | "readyToReview" | "suggestions" | "doneToday" | "comingBack">(key: K): Mutate => (read) => ({ ...read, [key]: { ...read[key], count: read[key].count + 1 } });
   it.each<[string, Mutate]>([
     ["Needs you's count is one more than its list", bump("needsYou")],
     ["Zaki is on it's count is one more than its list", bump("zakiOnIt")],
     ["Ready to review's count is one more than its list", bump("readyToReview")],
     ["the suggestions count is one more than its list", bump("suggestions")],
     ["the done-today count is one more than its list", bump("doneToday")],
+    ["the coming-back count is one more than its list", bump("comingBack")],
     ["a Ready to review row moved to Zaki is on it, counts kept equal", (read) => ({ ...read, zakiOnIt: { count: 2, rows: [...read.zakiOnIt.rows, read.readyToReview.rows[0] as TodaySessionRow] }, readyToReview: { count: 1, rows: read.readyToReview.rows.slice(1) } })],
     ["a task with a state has no row", (read) => ({ ...read, readyToReview: { count: 1, rows: read.readyToReview.rows.slice(1) } })],
     ["a chip state is missing", (read) => ({ ...read, taskStates: read.taskStates.slice(1) })],
@@ -504,5 +505,172 @@ describe("today.read: the handler", () => {
     const ok = await handler()({}, { paseo: createFakeAgentDirectory(everyKind().agents.map((a) => fakeDirectoryEntry(a))).paseo });
     const refused = await handler()({}, { paseo: createFakeAgentDirectory([], new Error("x")).paseo });
     expect([ok.ok, todayReadRpc.output.safeParse(ok).success, todayReadRpc.output.safeParse(refused).success]).toEqual([true, true, true]);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------
+// UI-33 (BT-6d/T-0313): Today shows what came back and counts nothing still coming back. Whether a task is back is
+// comeBackOf's answer (TSK-19) with the read's own today; the key counts only on a suggestion or a to-do task.
+
+const SET = "2026-12-01T09:00:00.000Z";
+/** Coming back on `on` (after TODAY), waiting on `watch`. */
+const aside = (on: string, watch: string | null = null): NonNullable<Task["come_back"]> => ({ on, watch, set: SET });
+/** Back because Northwind's note answered: the reply names the task's own source. */
+const replied: NonNullable<Task["come_back"]> = { on: "2026-12-29", watch: "Northwind", set: SET, reply: { at: "2026-12-05T09:00:00.000Z", note: GMAIL_NOTE } };
+const LATER = "2026-12-29";
+
+/** Every kind of come-back task at once, beside unrelated tasks that must keep their places. */
+function comeBackKinds(): TodayInputs {
+  const tasks = [
+    task(1, { come_back: replied }), // to do, back: reply
+    task(2, { come_back: aside("2026-12-01", "Northwind") }), // to do, back: no reply yet (day passed)
+    task(3, { come_back: aside(TODAY) }), // to do, back: reminder (day is today)
+    task(4, { come_back: aside(LATER, "Contoso"), due: due(TODAY) }), // to do, coming back, due today
+    task(5, { come_back: aside(LATER), due: due("2026-12-01") }), // to do, coming back, overdue
+    task(6, { status: "triage", come_back: aside(LATER), sources: [{ note: NOTION_NOTE, link: "https://notes.example.test/p/6", quote: "Look", author: null }] }), // suggestion, coming back
+    task(7, { status: "triage", come_back: aside(TODAY) }), // suggestion, back
+    task(8, { due: due(TODAY) }), // to do, no key, due today: Needs you as before
+    task(9, { status: "triage" }), // suggestion, no key
+    task(10), // to do, no key, not due: no section
+  ];
+  return inputs({ tasks });
+}
+
+describe("UI-33: a to-do task that is back is in Needs you with why", () => {
+  it("a to-do task back for each of the three reasons is a Needs you row carrying its reason and watch, though none is due", () => {
+    const { read } = classifyToday(comeBackKinds());
+    const rows = read.needsYou.rows.filter((row) => row.kind === "todo").map((row) => [row.taskId, row.back]);
+    expect(rows).toEqual([
+      [id(1), { reason: "reply", watch: "Northwind" }],
+      [id(2), { reason: "no_reply", watch: "Northwind" }],
+      [id(3), { reason: "reminder", watch: null }],
+      [id(8), undefined],
+    ]);
+  });
+
+  it("a back task's chip state is Needs you, and Needs you's count is its rows", () => {
+    const { read, states } = classifyToday(comeBackKinds());
+    expect([[1, 2, 3].map((n) => placeOf(read, id(n)).state), read.needsYou.count, reconciles(read, states)]).toEqual([["needs-you", "needs-you", "needs-you"], 4, true]);
+  });
+
+  it("a back to-do task with prepared drafts stays Ready for you, its row still carrying why it is back (R2)", () => {
+    const subject = task(1, { drafts: ["reply-to-sam.md", "what-i-did.md"], come_back: aside("2026-12-01", "Northwind") });
+    const { read, states } = classifyToday(inputs({ tasks: [subject] }));
+    expect([placeOf(read, id(1)), read.readyToReview.rows.map((row) => row.kind === "todo" && row.back), reconciles(read, states)]).toEqual([
+      { sections: ["readyToReview"], state: "ready-for-you" },
+      [{ reason: "no_reply", watch: "Northwind" }],
+      true,
+    ]);
+  });
+
+  it("a row of a task without the key has no back field at all, so the row reads exactly as before", () => {
+    const { read } = classifyToday(inputs({ tasks: [task(8, { due: due(TODAY) }), task(11, { drafts: ["reply-to-sam.md", "what-i-did.md"] })] }));
+    expect([...read.needsYou.rows, ...read.readyToReview.rows].map((row) => Object.keys(row).includes("back"))).toEqual([false, false]);
+  });
+});
+
+describe("UI-33: a task still coming back is counted nowhere but its own list", () => {
+  it("a coming-back to-do task due today or overdue is in no section and its chip state is none", () => {
+    const { read } = classifyToday(comeBackKinds());
+    expect([placeOf(read, id(4)), placeOf(read, id(5))]).toEqual([
+      { sections: [], state: null },
+      { sections: [], state: null },
+    ]);
+  });
+
+  it("a coming-back suggestion is out of the suggestions ids, count and sources, and a back one is in", () => {
+    const { read } = classifyToday(comeBackKinds());
+    expect(read.suggestions).toEqual({ count: 2, ids: [id(7), id(9)], sources: ["gmail"] });
+  });
+
+  it("the coming-back list holds exactly the suggestions and to-do tasks still coming back, in task order, its count its length", () => {
+    const { read, states } = classifyToday(comeBackKinds());
+    expect([read.comingBack, reconciles(read, states)]).toEqual([{ count: 3, ids: [id(4), id(5), id(6)] }, true]);
+  });
+
+  it("a coming-back to-do task with prepared drafts is in no section either: coming back is decided before Ready for you (rt1 S1)", () => {
+    const subject = task(1, { drafts: ["reply-to-sam.md", "what-i-did.md"], come_back: aside(LATER) });
+    const { read, states } = classifyToday(inputs({ tasks: [subject] }));
+    expect([placeOf(read, id(1)), read.comingBack.ids, reconciles(read, states)]).toEqual([{ sections: [], state: null }, [id(1)], true]);
+  });
+
+  it("the key counts only on a suggestion or a to-do task: an in-progress, done or rejected task's status decides (R3)", () => {
+    const tasks = [
+      inProgress(1, "agent-1", { come_back: aside(LATER) }),
+      task(2, { status: "done", updated: "2026-12-06T10:00:00.000Z", come_back: aside(LATER) }),
+      task(3, { status: "rejected", rejectReason: "not_mine", come_back: aside(LATER) }),
+      task(4, { come_back: aside(LATER) }), // control: a to-do task coming back
+    ];
+    const { read, states } = classifyToday(inputs({ tasks, agents: [agent("agent-1", 1, { status: "running" })] }));
+    expect([placeOf(read, id(1)), placeOf(read, id(2)), read.comingBack.ids, reconciles(read, states)]).toEqual([
+      { sections: ["zakiOnIt"], state: "zaki-on-it" },
+      { sections: ["doneToday"], state: "absent" },
+      [id(4)],
+      true,
+    ]);
+  });
+
+  it("with no come-back key anywhere the coming-back list is empty and every other set is unchanged", () => {
+    const { read } = classifyToday(everyKind());
+    expect([read.comingBack, read.needsYou.count, read.suggestions.count]).toEqual([{ count: 0, ids: [] }, 5, 2]);
+  });
+});
+
+describe("UI-33, UI-3: the coming-back count reconciles like every other count", () => {
+  type Mutate = (read: TodayRead) => TodayRead;
+  it.each<[string, Mutate]>([
+    ["the coming-back count is one more than its list", (read) => ({ ...read, comingBack: { ...read.comingBack, count: read.comingBack.count + 1 } })],
+    ["the coming-back count is one less than its list", (read) => ({ ...read, comingBack: { count: read.comingBack.count - 1, ids: read.comingBack.ids } })],
+    ["a coming-back task is also a suggestion", (read) => ({ ...read, suggestions: { ...read.suggestions, count: read.suggestions.count + 1, ids: [...read.suggestions.ids, id(6)] } })],
+    ["a coming-back task is also a Needs you row", (read) => ({ ...read, comingBack: { count: read.comingBack.count + 1, ids: [...read.comingBack.ids, id(1)] } })],
+    ["a coming-back task is also a Ready to review row", (read) => ({ ...read, comingBack: { count: read.comingBack.count + 1, ids: [...read.comingBack.ids, id(11)] } })],
+    ["a coming-back task is listed twice", (read) => ({ ...read, comingBack: { count: read.comingBack.count + 1, ids: [...read.comingBack.ids, id(4)] } })],
+  ])("reconciles refuses an answer where %s", (_name, mutate) => {
+    const kinds = comeBackKinds();
+    const { read, states } = classifyToday({ ...kinds, tasks: [...kinds.tasks, task(11, { drafts: ["reply-to-sam.md", "what-i-did.md"] })] });
+    expect([reconciles(read, states), reconciles(mutate(read), states)]).toEqual([true, false]);
+  });
+
+  it("the output schema refuses a coming-back count off by one, an unknown reason, a back field on a chat's row, no reply with no watch and a reminder with one", () => {
+    const { read } = classifyToday({ ...comeBackKinds(), tasks: [...comeBackKinds().tasks, inProgress(12, "agent-12")], agents: [agent("agent-12", 12, { status: "idle" })] });
+    const sessionRow = read.readyToReview.rows.find((row) => row.kind === "session") as TodaySessionRow;
+    const backRow = read.needsYou.rows[0];
+    expect([
+      todayReadRpc.output.safeParse(read).success,
+      todayReadRpc.output.safeParse({ ...read, comingBack: { ...read.comingBack, count: 2 } }).success,
+      todayReadRpc.output.safeParse({ ...read, needsYou: { ...read.needsYou, rows: [{ ...backRow, back: { reason: "chased", watch: null } }, ...read.needsYou.rows.slice(1)] } }).success,
+      todayReadRpc.output.safeParse({ ...read, readyToReview: { ...read.readyToReview, rows: [{ ...sessionRow, back: { reason: "reminder", watch: null } }] } }).success,
+      todayReadRpc.output.safeParse({ ...read, needsYou: { ...read.needsYou, rows: [{ ...backRow, back: { reason: "no_reply", watch: null } }, ...read.needsYou.rows.slice(1)] } }).success,
+      todayReadRpc.output.safeParse({ ...read, needsYou: { ...read.needsYou, rows: [{ ...backRow, back: { reason: "reminder", watch: "Northwind" } }, ...read.needsYou.rows.slice(1)] } }).success,
+    ]).toEqual([true, false, false, false, false, false]);
+  });
+});
+
+// Red-team N4 carried from T-0310: the back / coming-back boundary sits on her local midnight, judged where the
+// read computes today, with the time zone given explicitly; each case is one where UTC gives the other answer.
+describe("UI-33: the boundary is her local midnight, through the handler and the task files", () => {
+  const comingDay = "2026-12-29";
+  async function readAt(instant: string, timeZone: string) {
+    await writeTask(zaki, task(1, { come_back: aside(comingDay, "Northwind") }));
+    await writeTask(zaki, task(2, { status: "triage", come_back: aside(comingDay) }));
+    const server = createFakeServer();
+    const settings = server.registerSettings(zakiSettings);
+    server.setSettingsValues(ZAKI_SETTINGS_ID, { folder: zaki, sources: [] });
+    const now = new Date(instant);
+    const read = await createTodayHandler({ settings, resolveFolder: () => ({ ok: true, folder: zaki }) }, { now: () => now, timeZone, connectors: { fs: nodeStoreFs, now: () => now } })(
+      {},
+      { paseo: createFakeAgentDirectory([]).paseo },
+    );
+    if (!read.ok) throw new Error("refused: " + read.reason);
+    return [read.today, read.comingBack.ids, read.needsYou.rows.map((row) => row.kind === "todo" && [row.taskId, row.back]), read.suggestions.ids];
+  }
+
+  it.each([
+    ["23:59 on the 28th in Los Angeles (07:59 UTC on the 29th): still coming back", "2026-12-29T07:59:00.000Z", "America/Los_Angeles", ["2026-12-28", [id(1), id(2)], [], []]],
+    ["00:00 on the 29th in Los Angeles (08:00 UTC): back", "2026-12-29T08:00:00.000Z", "America/Los_Angeles", ["2026-12-29", [], [[id(1), { reason: "no_reply", watch: "Northwind" }]], [id(2)]]],
+    ["00:00 on the 29th in Auckland (11:00 UTC on the 28th): back", "2026-12-28T11:00:00.000Z", "Pacific/Auckland", ["2026-12-29", [], [[id(1), { reason: "no_reply", watch: "Northwind" }]], [id(2)]]],
+    ["23:59 on the 28th in Auckland (10:59 UTC on the 28th): still coming back", "2026-12-28T10:59:00.000Z", "Pacific/Auckland", ["2026-12-28", [id(1), id(2)], [], []]],
+  ])("%s", async (_name, instant, zone, expected) => {
+    expect(await readAt(instant, zone)).toEqual(expected);
   });
 });

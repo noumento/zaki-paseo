@@ -201,6 +201,13 @@ function Due(props: { due: DueChip }) {
   );
 }
 
+/** UI-33: why a task is back, under its title in the warning colour. Plain text: the watch is never a link or markup. */
+function BackLine(props: { words: string | undefined }) {
+  const { styles } = useLook();
+  if (props.words === undefined) return null;
+  return <Text style={[styles.rowSubtitle, { color: styles.dotColors.warning, fontWeight: "600", paddingLeft: 16 + SPACE.m }]}>{props.words}</Text>;
+}
+
 export function TodayView(props: {
   navigation: PluginScreenProps["navigation"];
   /** The screen's one today.read poll, shared with the status beside the tabs. */
@@ -390,25 +397,28 @@ export function TodayView(props: {
                       {row.due !== null ? <Due due={row.due} /> : null}
                       {actionButton(row)}
                     </View>
+                    <BackLine words={row.back} />
                     {rowLines(row).clipped !== null ? <Text style={[styles.rowSubtitle, { paddingLeft: 16 + SPACE.m }]} numberOfLines={1}>{rowLines(row).clipped}</Text> : null}
                     <Text style={[styles.rowMeta, { paddingLeft: 16 + SPACE.m }]}>{rowLines(row).whole}</Text>
                   </View>
                 ) : (
-                  <Row
-                    key={row.key}
-                    leading={<Mark mark={row.mark} />}
-                    title={row.title}
-                    subtitle={rowLines(row).clipped ?? undefined}
-                    meta={rowLines(row).whole}
-                    trailing={
-                      row.due !== null || row.action !== null ? (
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: SPACE.s }}>
-                          {row.due !== null ? <Due due={row.due} /> : null}
-                          {actionButton(row)}
-                        </View>
-                      ) : undefined
-                    }
-                  />
+                  <View key={row.key}>
+                    <Row
+                      leading={<Mark mark={row.mark} />}
+                      title={row.title}
+                      subtitle={rowLines(row).clipped ?? undefined}
+                      meta={rowLines(row).whole}
+                      trailing={
+                        row.due !== null || row.action !== null ? (
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: SPACE.s }}>
+                            {row.due !== null ? <Due due={row.due} /> : null}
+                            {actionButton(row)}
+                          </View>
+                        ) : undefined
+                      }
+                    />
+                    <BackLine words={row.back} />
+                  </View>
                 ),
               )}
               {section.more !== null ? <Text style={styles.rowMeta}>{section.more}</Text> : null}
@@ -417,6 +427,7 @@ export function TodayView(props: {
           <View style={{ gap: SPACE.xs }}>
             <Text style={styles.rowSubtitle}>{view.done}</Text>
             <Text style={styles.rowSubtitle}>{view.end}</Text>
+            {view.comingBack !== undefined ? <Text style={styles.rowSubtitle}>{view.comingBack}</Text> : null}
           </View>
           {footer}
         </ReadingColumn>

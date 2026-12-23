@@ -26,6 +26,13 @@ import {
   dueWords,
   handedNoChatLine,
   isDone,
+  laterDayToast,
+  laterDays,
+  laterFor,
+  laterPress,
+  setAsideCall,
+  setAsideLanded,
+  undoneToast,
   keysHeld,
   knownAuthor,
   laterUndoneLine,
@@ -51,6 +58,8 @@ import {
 
 const NOTE = "sources/gmail/20261203T100000Z-0a1b2c3d/term-sheet.md";
 const T0 = 1_800_000_000_000;
+/** BT-6d/T-0314: her local date for every pass (startPass leaves out suggestions coming back after it). */
+const TODAY = "2026-12-22";
 
 function task(n: number, status: TaskStatus = "triage", over: Partial<Task> = {}): Task {
   return taskSchema.parse({
@@ -76,7 +85,7 @@ function task(n: number, status: TaskStatus = "triage", over: Partial<Task> = {}
 const id = (n: number) => "t-00000000000" + n;
 
 /** A pass over suggestions 1, 2 and 3, from a list that also holds tasks in every other state. */
-const three = () => startPass([task(1), task(7, "todo"), task(2), task(8, "rejected"), task(3), task(9, "done"), task(6, "in_progress")]);
+const three = () => startPass([task(1), task(7, "todo"), task(2), task(8, "rejected"), task(3), task(9, "done"), task(6, "in_progress")], TODAY);
 
 const view = (pass: Pass) => [currentId(pass), progressLine(pass), isDone(pass)];
 
@@ -110,7 +119,7 @@ describe("sort session: one suggestion at a time (UI-6)", () => {
     pass = applyAction(pass, id(3), "Task 3", "later", T0);
     const end = [...view(pass), pass.tally, tallyLine(pass.tally)];
     // A pass of nothing but Laters also ends, under a cap so a broken end check cannot loop.
-    let laters = startPass([task(4), task(5)]);
+    let laters = startPass([task(4), task(5)], TODAY);
     for (let step = 0; step < 10 && !isDone(laters); step++) {
       const current = currentId(laters);
       if (current === null) break;
@@ -206,6 +215,8 @@ describe("sort session: words (UI-2)", () => {
     ...(["hand", "keep", "later", "not_for_me"] as const).map((action) => actionToast(action, "Task 1")),
     handedNoChatLine("Task 1", "Task: Task 1"),
     laterUndoneLine("Task 1"),
+    laterDayToast("Task 1", "2026-12-23", TODAY),
+    laterDayToast("Task 1", "2026-12-29", TODAY),
     progressLine(three()),
     quoteAttribution(sourceParts(later, { gmail: "Gmail" })),
     dueWords({ date: "2026-12-10", wording: "by Thursday" }, new Date("2026-12-06T12:00:00.000Z"), () => 0),
@@ -252,6 +263,14 @@ describe("sort session: words (UI-2)", () => {
         openChat: "Open chat",
         empty: "No new suggestions to sort.",
         loading: "Reading your suggestions...",
+        inABit: "In a bit",
+        tomorrow: "Tomorrow",
+        nextWeek: "Next week",
+        pickDay: "Pick a day...",
+        laterHint: "In a bit moves it to the end of this round. A day takes it out of sorting until then.",
+        enterKey: "Enter",
+        prevMonth: "Previous month",
+        nextMonth: "Next month",
       },
       [
         'Handed "Task 1" to Zaki.',
@@ -286,7 +305,7 @@ describe("sort session: the card as designed (UI-6, UI-19)", () => {
   });
 
   it("sort progress reads 1 of 6 with an empty bar at the start, 6 of 6 on the last card and a full bar when all are sorted", () => {
-    const six = startPass([1, 2, 3, 4, 5, 6].map((n) => task(n)));
+    const six = startPass([1, 2, 3, 4, 5, 6].map((n) => task(n)), TODAY);
     const keepFirst = (pass: Pass) => applyAction(pass, currentId(pass) ?? "", "t", "keep", T0);
     const fifth = [1, 2, 3, 4, 5].reduce(keepFirst, six);
     const done = keepFirst(fifth);
@@ -600,5 +619,139 @@ describe("sourceParts of a meeting's task with no source (TSK-16)", () => {
       { tool: "Outlook", author: null },
       { tool: "outlook", author: null },
     ]);
+  });
+});
+
+// BT-6d/T-0314 (UI-34, TSK-18, TSK-19): Later offers In a bit (today's Later, unchanged) or a day, which sets the
+// suggestion aside with no watch and takes it out of the pass; a pass leaves out suggestions coming back.
+describe("sort session: Later with a day (UI-34)", () => {
+  const SET = "2026-12-20T10:00:00.000Z";
+  const aside = (on: string, watch: string | null = null) => ({ come_back: { on, watch, set: SET } });
+
+  it("sort pass leaves out a suggestion coming back and takes in one that is back by its day or by a reply when it starts", () => {
+    const tasks = [
+      task(1),
+      task(2, "triage", aside("2026-12-23")),
+      task(3, "triage", aside(TODAY)),
+      task(4, "triage", { come_back: { on: "2026-12-29", watch: "Dot", set: SET, reply: { at: SET, note: NOTE } } }),
+      task(5, "todo", aside("2026-12-29")),
+      task(6, "triage", aside("2026-12-21", "Dot")),
+    ];
+    const pass = startPass(tasks, TODAY);
+    const dayLater = startPass(tasks, "2026-12-23");
+    expect([[...pass.queue], pass.total, [...dayLater.queue]]).toEqual([[id(1), id(3), id(4), id(6)], 4, [id(1), id(2), id(3), id(4), id(6)]]);
+  });
+
+  it("sort session takes a Later with a day out of the pass, counts it for later and sends the server undo for it when undone", () => {
+    const dated = applyAction(three(), id(1), "Task 1", "later", T0, "2026-12-29");
+    const inABit = applyAction(three(), id(1), "Task 1", "later", T0);
+    const undone = applyUndo(dated);
+    let both = applyAction(three(), id(1), "Task 1", "later", T0, "2026-12-23");
+    both = applyAction(both, id(2), "Task 2", "later", T0, "2026-12-29");
+    expect([
+      [...view(dated), [...dated.queue], [...dated.later], dated.tally, dated.last],
+      [dated.last && undoCall(dated.last), canUndo(dated, T0 + 4999), canUndo(dated, T0 + 5000)],
+      [inABit.last !== null && "on" in inABit.last, inABit.last && undoCall(inABit.last)],
+      [...view(undone), [...undone.queue], undone.tally.later],
+      [...view(both), both.tally.later],
+    ]).toEqual([
+      [id(2), "2 of 3", false, [id(2), id(3)], [], { hand: 0, keep: 0, later: 1, not_for_me: 0 }, { action: "later", id: id(1), title: "Task 1", at: T0, on: "2026-12-29" }],
+      [{ id: id(1), action: "later" }, true, false],
+      [false, null],
+      [id(1), "1 of 3", false, [id(1), id(2), id(3)], 0],
+      [id(3), "3 of 3", false, 2],
+    ]);
+  });
+
+  // Red-team r1 S1: the screen's pass update after a set-aside lands, as the pure function the view calls.
+  it("sort takes a set-aside suggestion out of the pass with that day and a server undo when the set-aside lands", () => {
+    const landed = setAsideLanded(three(), { id: id(1), title: "Task 1" }, "2026-12-29", T0);
+    expect([[...landed.queue], [...landed.later], landed.last, landed.last && undoCall(landed.last), landed.tally.later]).toEqual([
+      [id(2), id(3)],
+      [],
+      { action: "later", id: id(1), title: "Task 1", at: T0, on: "2026-12-29" },
+      { id: id(1), action: "later" },
+      1,
+    ]);
+  });
+
+  it("sort sets a suggestion aside with that day and no watch when a day is chosen", () => {
+    expect(setAsideCall(id(1), "2026-12-29")).toStrictEqual({ id: id(1), on: "2026-12-29", watch: null });
+  });
+
+  it("sort Later offers tomorrow and the same weekday next week from her today across a year end", () => {
+    expect([laterDays(TODAY), laterDays("2026-12-31")]).toEqual([
+      { tomorrow: "2026-12-23", nextWeek: "2026-12-29" },
+      { tomorrow: "2027-01-01", nextWeek: "2027-01-07" },
+    ]);
+  });
+
+  it("sort Later panel shows only for its own suggestion and a second Later takes In a bit when it is open", () => {
+    const panel = { id: id(1), month: null };
+    const grid = { id: id(1), month: "2027-01" };
+    expect([
+      [laterFor(panel, id(1)), laterFor(grid, id(1)), laterFor(panel, id(2)), laterFor(panel, null), laterFor(null, id(1))],
+      [laterPress(null, id(1)), laterPress(panel, id(1)), laterPress(panel, id(2)), laterPress(grid, id(1))],
+    ]).toEqual([
+      [panel, grid, null, null, null],
+      ["open", "in_a_bit", "open", "in_a_bit"],
+    ]);
+  });
+
+  it("sort Later with a day names the day it comes back on and an undone Later reads as back when the server answers", () => {
+    const dated = applyAction(three(), id(1), "Task 1", "later", T0, "2026-12-29").last;
+    const kept = applyAction(three(), id(1), "Task 1", "keep", T0).last;
+    expect([
+      laterDayToast("Task 1", "2026-12-23", TODAY),
+      laterDayToast("Task 1", "2026-12-29", TODAY),
+      laterDayToast("Task 1", "2027-01-05", TODAY),
+      dated && undoneToast(dated, "Moved back to suggestions."),
+      kept && undoneToast(kept, "Moved back to suggestions."),
+    ]).toEqual([
+      '"Task 1" comes back tomorrow.',
+      '"Task 1" comes back on Tue 29 Dec.',
+      '"Task 1" comes back on Tue 5 Jan 2027.',
+      '"Task 1" is back.',
+      "Moved back to suggestions.",
+    ]);
+  });
+
+  it("sort keys as the screen builds them take In a bit on Enter and close the panel on Escape only while its suggestion's panel is open", () => {
+    const VIEW = { node: "view" };
+    const CHIP = { node: "chip" };
+    const enter = { key: "Enter", target: VIEW, currentTarget: VIEW };
+    const escape = { key: "Escape", target: CHIP, currentTarget: VIEW };
+    const idle = { choosing: null, opened: null, current: id(1), busy: false };
+    const panel = { id: id(1), month: null };
+    expect([
+      [keyAction(enter, viewKeyState({ ...idle, later: panel })), keyAction(escape, viewKeyState({ ...idle, later: panel }))],
+      [keyAction(enter, viewKeyState({ ...idle, later: panel, current: id(2) })), keyAction(escape, viewKeyState({ ...idle, later: panel, current: id(2) }))],
+      [keyAction(enter, viewKeyState(idle)), keyAction(enter, viewKeyState({ ...idle, later: panel, busy: true }))],
+    ]).toEqual([
+      ["later", "close"],
+      [null, null],
+      [null, null],
+    ]);
+  });
+
+  it("sort view starts its pass on her today, sets aside through setAsideCall and builds the Later panel from the shared functions when its source is read", () => {
+    const view = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "sort-view.tsx"), "utf8");
+    expect(
+      [
+        "startPass(answer.tasks, wallDate(new Date()))",
+        "tasksSetAsideRpc",
+        "setAside(setAsideCall(target.id, on))",
+        "laterFor(laterPanel, current)",
+        "laterPress(laterPanel, current)",
+        "undoneToast(last, answer.sentence)",
+        "dayGrid(",
+        "laterDays(today)",
+        "later: laterPanel",
+        // Red-team r1 S1: the landed and refused branches of a set-aside, as the view writes them.
+        "updatePass((before) => setAsideLanded(before, target, on, Date.now()));",
+        "showToast(laterDayToast(target.title, on, today), { kind: \"undo\" });",
+        "const answer = await setAside(setAsideCall(target.id, on));\n      if (!alive.current) return;\n      if (!answer.ok) {\n        showToast(refusalLine(answer), null);\n        return;\n      }",
+      ].filter((text) => !view.includes(text)),
+    ).toEqual([]);
   });
 });

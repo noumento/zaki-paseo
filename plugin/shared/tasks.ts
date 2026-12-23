@@ -58,6 +58,8 @@ export const TASK_CAPS = {
   link: 2000,
   sources: 10,
   related: 5,
+  /** TSK-17 (BT-6d/T-0310): who or what a coming-back task is waiting to hear from. */
+  watch: 80,
 } as const;
 
 /** One line with no control character at all. */
@@ -161,6 +163,29 @@ export type MeetingRef = z.infer<typeof meetingRefSchema>;
 export const meetingLinkSchema = z.strictObject({ ...meetingRefShape, date: z.iso.date(), title: meetingTitleSchema });
 export type MeetingLink = z.infer<typeof meetingLinkSchema>;
 
+/**
+ * TSK-17 (BT-6d/T-0310): who or what a task is waiting to hear from, in a few words. Often a source's author, so other
+ * people's text: one trimmed line with no control, line or paragraph separator, direction mark or lone surrogate.
+ */
+export const watchSchema = z
+  .string()
+  .min(1)
+  .max(TASK_CAPS.watch)
+  .regex(/^[^\p{Cc}\p{Cs}\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*$/u)
+  .refine((text) => text === text.trim());
+
+/**
+ * TSK-17: the day a task comes back, what it waits to hear from (or null), when it was set aside, and, once compile
+ * routed an answer to it (TSK-20), when and which of the task's sources answered, by its note path.
+ */
+export const comeBackSchema = z.strictObject({
+  on: z.iso.date(),
+  watch: watchSchema.nullable(),
+  set: z.iso.datetime(),
+  reply: z.strictObject({ at: z.iso.datetime(), note: z.string().refine(isTaskNotePath) }).optional(),
+});
+export type ComeBackKey = z.infer<typeof comeBackSchema>;
+
 const taskObjectSchema = z.strictObject({
   id: taskIdSchema,
   title: oneLine(TASK_CAPS.title),
@@ -208,10 +233,19 @@ const taskObjectSchema = z.strictObject({
   asked: z.iso.date().optional(),
   /** TSK-16 (BT-6c/T-0294): the meeting the task belongs to. Absent on every other task. */
   meeting: meetingLinkSchema.optional(),
+  /** TSK-17 (BT-6d/T-0310): written only by the plugin; never changes the status. Absent on a task not set aside. */
+  come_back: comeBackSchema.optional(),
   brief: sectionText(0, TASK_CAPS.brief),
   nextStep: sectionText(1, TASK_CAPS.nextStep),
 });
-export const taskSchema = taskObjectSchema.refine((task) => task.sources.length > 0 || task.meeting !== undefined);
+/**
+ * TSK-17: a reply names one of the task's own sources by its note path. Zod 4 runs this object-level refine only once
+ * every field has its type (a failed type check stops it; a failed refine inside a field does not), measured on the
+ * pinned zod in BT-6d/T-0310, so `sources` is an array of sources here.
+ */
+export const taskSchema = taskObjectSchema
+  .refine((task) => task.sources.length > 0 || task.meeting !== undefined)
+  .refine((task) => task.come_back?.reply === undefined || task.sources.some((source) => source.note === task.come_back?.reply?.note));
 export type Task = z.infer<typeof taskSchema>;
 
 /** The frontmatter keys in the order they are written. Brief and next step are sections. */
@@ -235,6 +269,7 @@ export const TASK_FRONTMATTER_KEYS = [
   "started",
   "asked",
   "meeting",
+  "come_back",
 ] as const;
 
 /** PRJ-4: the keys a task file written before BT-4 lacks; each reads as null when absent. Every other key is required but the optional ones. */
@@ -242,9 +277,39 @@ export const TASK_KEYS_ADDED_BY_BT4 = ["project", "proposed_project"] as const;
 
 /**
  * The keys written only when they have a value: task_type (TTY-3; absent, the task is untagged), kept and drafts (TRU-4,
- * BT-5i/T-0262), started (TRU-4, BT-5i/T-0269), asked (TSK-14, BT-6b/T-0288), meeting (TSK-16, BT-6c/T-0294). Every other key is written always.
+ * BT-5i/T-0262), started (TRU-4, BT-5i/T-0269), asked (TSK-14, BT-6b/T-0288), meeting (TSK-16, BT-6c/T-0294), come_back (TSK-17,
+ * BT-6d/T-0310). Every other key is written always.
  */
-export const OPTIONAL_TASK_KEYS: readonly string[] = ["task_type", "kept", "drafts", "started", "asked", "meeting"];
+export const OPTIONAL_TASK_KEYS: readonly string[] = ["task_type", "kept", "drafts", "started", "asked", "meeting", "come_back"];
+
+/** TSK-19: whether a task is coming back, or back and why. Null for a task without come_back. */
+export type ComeBack =
+  | null
+  | { state: "coming_back"; on: string; watch: string | null }
+  | { state: "back"; reason: "reply" | "no_reply" | "reminder" };
+
+/**
+ * TSK-19: the one answer, for the server and the client, to whether a task is coming back or back and why. `today` is
+ * her local date (YYYY-MM-DD); dates are fixed-width ISO text, so code-unit order is date order. A reply brings a task
+ * back whatever its day; otherwise it is back once its day is today or earlier, for no reply yet when a watch was set
+ * and as a reminder when none was.
+ */
+export function comeBackOf(task: Pick<Task, "come_back">, today: string): ComeBack {
+  const comeBack = task.come_back;
+  if (comeBack === undefined) return null;
+  if (comeBack.reply !== undefined) return { state: "back", reason: "reply" };
+  if (comeBack.on > today) return { state: "coming_back", on: comeBack.on, watch: comeBack.watch };
+  return { state: "back", reason: comeBack.watch === null ? "reminder" : "no_reply" };
+}
+
+/**
+ * TSK-18: the latest day a task can be set aside to, the same date a year after `today` (29 February goes to 1 March).
+ * Pure: today in, a date out.
+ */
+export function latestComeBackDay(today: string): string {
+  const [year, month, day] = today.split("-").map(Number);
+  return new Date(Date.UTC(year + 1, month - 1, day)).toISOString().slice(0, 10);
+}
 
 /** TTY-3: the slug a task is tagged with, or null when it has none (a task file from before BT-5g included). */
 export function taskTypeOf(task: Pick<Task, "task_type">): string | null {

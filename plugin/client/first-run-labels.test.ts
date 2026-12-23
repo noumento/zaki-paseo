@@ -181,6 +181,7 @@ const today = (suggestions: number, needsYou = 0): TodayReadOutput => {
     readyToReview: { count: 0, rows: [] },
     suggestions: { count: suggestions, ids: ids(suggestions, 1), sources: [] },
     doneToday: { count: 0, ids: [] },
+    comingBack: { count: 0, ids: [] },
     asks: { status: "valid", message: null },
     taskStates: [],
   });

@@ -405,8 +405,12 @@ async function merge(target: Task, sources: readonly CheckedSource[], now: strin
   const kept = [...target.sources, ...keptAdded.map((a) => a.source)];
   if (kept.length === target.sources.length) return "dropped";
   const asked = target.asked === undefined ? undefined : earliest([target.asked, ...keptAdded.map((a) => a.asked)]);
-  // Only the sources, the updated time and the asked date change: never the status, title, brief or next step.
-  const task = taskSchema.parse({ ...target, sources: kept, updated: now, ...(asked === undefined ? {} : { asked }) });
+  // TSK-20 (BT-6d/T-0311): a task waiting on a watch with no reply yet records the first new source it keeps as the
+  // reply, whether or not its day has passed. Only the reply is added: the day, the watch and the set time stay.
+  const waiting = target.come_back;
+  const comeBack = waiting !== undefined && waiting.watch !== null && waiting.reply === undefined ? { come_back: { ...waiting, reply: { at: now, note: keptAdded[0].source.note } } } : {};
+  // Only the sources, the updated time, the asked date and a first reply change: never the status, title, brief or next step.
+  const task = taskSchema.parse({ ...target, sources: kept, updated: now, ...(asked === undefined ? {} : { asked }), ...comeBack });
   const written = await writeTask(input.zakiFolder, task, store);
   if (!written.ok) return "dropped";
   tasks[tasks.indexOf(target)] = task;

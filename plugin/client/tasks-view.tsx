@@ -17,9 +17,11 @@ import { brainPageReadRpc } from "../shared/brain-rpc";
 import { projectsListRpc, type ProjectsListOutput, proposalsListRpc, type ProposalsListOutput } from "../shared/projects-rpc";
 import { REJECT_REASONS, type RejectReason, type Task, type TaskStatus } from "../shared/tasks";
 import {
+  tasksBringBackRpc,
   tasksListRpc,
   type TasksListOutput,
   tasksMoveRpc,
+  tasksSetAsideRpc,
   tasksNextStepRpc,
   tasksRejectRpc,
   tasksSetProjectRpc,
@@ -28,6 +30,10 @@ import {
 } from "../shared/tasks-rpc";
 import { todayReadRpc, type TodayReadOutput } from "../shared/today-rpc";
 import { BrainPageBody } from "./brain-body";
+import { comeBackActions, type ListChip, listRows, replyTarget, shownComeBack, shownListChip, splitComingBack } from "./come-back-list";
+import { chaseUpInput, showsChaseUp } from "./chase-up";
+import { NotNowPanel } from "./not-now-panel";
+import { afterDone, type FollowUpOffer, followUpInput, offerShown } from "./follow-up-offer";
 import { pageView } from "./brain-labels";
 import { LINK_FAILED_LINE, unreachableLine } from "./failure-lines";
 import { ALL_FILTER, canChangeProject, choiceDisabled, effectiveFilter, filterOptions, filterTasks, projectChoices, type ProjectFilter, projectFilterLabel, projectsListLines, sameFilter } from "./project-filter";
@@ -41,8 +47,14 @@ import {
   becameVisible,
   chatLine,
   CHIP_LABELS,
+  COME_BACK_LABELS,
+  comeBackPreviewLine,
+  comeBackRefusalLine,
+  comeBackRowLine,
   EDIT_LABELS,
   emptyListLine,
+  FOLLOW_UP_LABELS,
+  followUpLine,
   GROUP_TITLES,
   listLines,
   MENU_LABELS,
@@ -50,6 +62,7 @@ import {
   previewModel,
   REJECT_REASON_LABELS,
   rejectNotice,
+  setAsideNotice,
   setProjectNotice,
   startRefusalLine,
   STATE_WORDS,
@@ -60,7 +73,6 @@ import {
   actionLayout,
   type ChipId,
   chipCounts,
-  chipRows,
   groupDay,
   groupTasks,
   type MenuItem,
@@ -69,7 +81,6 @@ import {
   type RowState,
   rowState,
   SET_ASIDE_CHIPS,
-  shownChip,
   STATE_CHIPS,
   TASK_CHIPS,
   taskStates,
@@ -82,6 +93,9 @@ type Navigation = PluginScreenProps["navigation"];
 
 /** UI-19, screenshot 04: the list pane's fixed width on a wide window. */
 const LIST_WIDTH = 420;
+
+/** T-0312 (UI-32): Coming back sits before Not for me and Done. */
+const COMING_BACK_CHIP: ListChip = "coming-back";
 
 /** How often today.read is asked again while any in-progress task exists, so chips follow the chats. */
 const TODAY_POLL_MS = 15_000;
@@ -137,6 +151,8 @@ export function TasksView(props: {
       // T-0163: Sort's brain card (sort-view.tsx), so From your brain looks the same on both.
       brainCard: { padding: SPACE.m, borderWidth: 1, borderColor: c.border, borderRadius: RADIUS.m, gap: SPACE.xs, backgroundColor: c.surface0 },
       brainTitle: { color: c.foreground, fontSize: TEXT.m, fontWeight: "600" as const },
+      // T-0312 (UI-32): a task that is back says why at the top of its preview.
+      backLine: { color: c.foreground, fontSize: TEXT.m, fontWeight: "600" as const },
     }),
     [c],
   );
@@ -151,8 +167,10 @@ export function TasksView(props: {
   const setProject = useRpc(tasksSetProjectRpc);
   const listProjects = useRpc(projectsListRpc);
   const listProposals = useRpc(proposalsListRpc);
+  const setAsideTask = useRpc(tasksSetAsideRpc);
+  const bringBackTask = useRpc(tasksBringBackRpc);
   // The callers are held in a ref so the effects below run once per mount.
-  const callers = { listTasks, readToday, readPage, moveTask, editNextStep, rejectTask, startTask, setProject, listProjects, listProposals, navigation: props.navigation, onOpenPage: props.onOpenPage };
+  const callers = { listTasks, readToday, readPage, moveTask, editNextStep, rejectTask, startTask, setProject, listProjects, listProposals, setAsideTask, bringBackTask, navigation: props.navigation, onOpenPage: props.onOpenPage };
   const rpc = useRef(callers);
   rpc.current = callers;
 
@@ -162,7 +180,7 @@ export function TasksView(props: {
   const [todayError, setTodayError] = useState<string | null>(null);
   const [projects, setProjects] = useState<ProjectsListOutput | null>(null);
   const [proposals, setProposals] = useState<ProposalsListOutput | null>(null);
-  const [chip, setChip] = useState<ChipId>("all");
+  const [chip, setChip] = useState<ListChip>("all");
   const [filter, setFilter] = useState<ProjectFilter>(ALL_FILTER);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -175,6 +193,14 @@ export function TasksView(props: {
   const [reads, setReads] = useState<Reads | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  // T-0312 (UI-31): the task whose Not now panel is open.
+  const [notNowFor, setNotNowFor] = useState<string | null>(null);
+  // T-0316 (UI-36): the follow-up offered after Done, dropped when another task is chosen.
+  const [followUp, setFollowUp] = useState<FollowUpOffer | null>(null);
+  useEffect(() => setFollowUp((before) => (before !== null && before.id === selectedId ? before : null)), [selectedId]);
+  // rt1 S1: the selection as it is when an answer lands, read by markDone.
+  const selectedRef = useRef<string | null>(null);
+  selectedRef.current = selectedId;
 
   // Nothing lands after the view unmounts, and only the newest answer of each read lands.
   const alive = useRef(true);
@@ -286,10 +312,10 @@ export function TasksView(props: {
     act(() => rpc.current.moveTask({ id, target }), actionRefusalLine);
   }
 
-  /** TSK-8: hands the task to Zaki, then opens its chat, or names its tab where the host cannot navigate. */
-  function start(id: string) {
+  /** TSK-8: hands the task to Zaki, then opens its chat, or names its tab where the host cannot navigate. UI-35: or its chase-up. */
+  function start(id: string, chaseUp = false) {
     act(
-      () => rpc.current.startTask({ id }),
+      () => rpc.current.startTask(chaseUp ? chaseUpInput(id) : { id }),
       (result) => {
         if (!result.ok) return startRefusalLine(result);
         const nav = rpc.current.navigation;
@@ -340,6 +366,42 @@ export function TasksView(props: {
     act(() => rpc.current.setProject({ id, project }), setProjectNotice);
   }
 
+  /** T-0312 (UI-31, R6): sets the task aside; on success the panel closes and the selection clears, as the task leaves the list. */
+  function setAside(input: { id: string; on: string; watch: string | null }) {
+    act(
+      () => rpc.current.setAsideTask(input),
+      (result) => {
+        if (!result.ok) return comeBackRefusalLine(result);
+        setNotNowFor((before) => (before === input.id ? null : before));
+        setSelectedId((before) => (before === input.id ? null : before));
+        return setAsideNotice(result.task, day);
+      },
+    );
+  }
+
+  /** T-0316 (UI-36): Done, the one call it was before; once the server says done, the follow-up is offered from the task it returned. */
+  function markDone(id: string) {
+    act(
+      () => rpc.current.moveTask({ id, target: "done" }),
+      (result) => {
+        setFollowUp(afterDone(result, day, selectedRef.current));
+        return actionRefusalLine(result);
+      },
+    );
+  }
+
+  /** T-0312 (UI-32, rt1 N1): Bring back now; the server's refusal is shown as sent; on success the selection clears, as after Not now. */
+  function bringBack(id: string) {
+    act(
+      () => rpc.current.bringBackTask({ id }),
+      (result) => {
+        if (!result.ok) return comeBackRefusalLine(result);
+        setSelectedId((before) => (before === id ? null : before));
+        return null;
+      },
+    );
+  }
+
   /** T-0163: the "⋯" menu's items do what their buttons did; choosing one closes the menu. */
   function pressMenu(task: Task, item: MenuItem) {
     setMenuFor(null);
@@ -370,15 +432,19 @@ export function TasksView(props: {
   const shownFilter = effectiveFilter(filter, projects);
   const filtered = filterTasks(tasks, shownFilter);
   const states = taskStates(today);
-  const counts = chipCounts(filtered, states);
+  // T-0312 (UI-32): the day the due groups use; the tasks coming back on it leave every existing chip for Coming back.
+  const day = groupDay(today, new Date());
+  const split = splitComingBack(filtered, day);
+  const counts = chipCounts(split.listed, states);
   // A state chip whose count is unknown shows All rather than an empty sentence it cannot know (S1).
-  const shown = shownChip(chip, counts);
-  const rows = chipRows(filtered, states, shown);
+  const shown = shownListChip(chip, counts);
+  const rows = listRows(split, states, shown);
+  const chipLabel = (id: ListChip) => (id === "coming-back" ? COME_BACK_LABELS.chip : CHIP_LABELS[id]);
   const datedChip = shown === "all" || shown === "needs-you" || shown === "zaki-on-it" || shown === "ready-to-review";
   const sections = datedChip
-    ? groupTasks(rows, groupDay(today, new Date())).map((group) => ({ key: group.group, title: GROUP_TITLES[group.group], tasks: group.tasks }))
+    ? groupTasks(rows, day).map((group) => ({ key: group.group, title: GROUP_TITLES[group.group], tasks: group.tasks }))
     : rows.length > 0
-      ? [{ key: shown, title: CHIP_LABELS[shown], tasks: rows }]
+      ? [{ key: shown, title: chipLabel(shown), tasks: rows }]
       : [];
   const selected = selectedId === null ? null : (tasks.find((task) => task.id === selectedId) ?? null);
 
@@ -412,7 +478,7 @@ export function TasksView(props: {
       <Row
         key={task.id}
         title={task.title}
-        subtitle={whyLine(task)}
+        subtitle={comeBackRowLine(task, day) ?? whyLine(task)}
         meta={state === null ? undefined : STATE_WORDS[state]}
         leading={state === null ? undefined : <StateDot tone={DOT_TONES[state]} />}
         selected={task.id === selectedId}
@@ -426,8 +492,9 @@ export function TasksView(props: {
     const label = ACTION_LABELS[action.kind];
     const a11y = label + ": " + task.title;
     switch (action.kind) {
-      case "keep":
       case "done":
+        return <Button key={action.kind} variant={variant} label={label} accessibilityLabel={a11y} disabled={busy} onPress={() => markDone(task.id)} />;
+      case "keep":
       case "back-to-todo":
       case "back-to-suggestions":
         return <Button key={action.kind} variant={variant} label={label} accessibilityLabel={a11y} disabled={busy} onPress={() => move(task.id, action.target)} />;
@@ -452,8 +519,24 @@ export function TasksView(props: {
     const cards = cardsFor(task, reads);
     const openCard = openFor(opened, task.id);
     const openAnswer = openedAnswer(opened, task.id, reads);
+    // T-0312 (UI-31, UI-32): comeBackOf's answer on the list's day, what sits beside the usual actions, and the reply to open.
+    const comeBack = shownComeBack(task, day);
+    const comeBackLine = comeBackPreviewLine(task, day);
+    const extra = comeBackActions(task, today, day);
+    const reply = comeBack !== null && comeBack.state === "back" && comeBack.reason === "reply" ? replyTarget(task) : null;
     return (
       <ReadingColumn>
+        {comeBackLine !== null ? (
+          <View style={s.wrap}>
+            <Text style={s.backLine}>{comeBackLine}</Text>
+            {reply !== null ? (
+              <Pressable accessibilityRole="link" accessibilityLabel={COME_BACK_LABELS.openReply} onPress={() => openTarget(reply)}>
+                <Text style={s.muted}>{"· " + COME_BACK_LABELS.openReply + " \u2197"}</Text>
+              </Pressable>
+            ) : null}
+            {showsChaseUp(task, day) ? <Button label={COME_BACK_LABELS.chaseUp} disabled={busy} onPress={() => start(task.id, true)} /> : null}
+          </View>
+        ) : null}
         {view.meta !== "" ? (
           <View style={s.wrap}>
             {state !== null ? <StateDot tone={DOT_TONES[state]} /> : null}
@@ -502,11 +585,34 @@ export function TasksView(props: {
           <Text style={s.text}>{view.nextStep}</Text>
         )}
         <View style={s.wrap}>
+          {extra.some((action) => action.kind === "bring-back") ? (
+            <Button label={COME_BACK_LABELS.bringBack} accessibilityLabel={COME_BACK_LABELS.bringBack + ": " + task.title} disabled={busy} onPress={() => bringBack(task.id)} />
+          ) : null}
           {layout.buttons.map((action, index) => renderAction(task, action, index))}
+          {extra.some((action) => action.kind === "not-now") ? (
+            <Button
+              label={COME_BACK_LABELS.notNow}
+              accessibilityLabel={COME_BACK_LABELS.notNow + ": " + task.title}
+              disabled={busy}
+              onPress={() => setNotNowFor(notNowFor === task.id ? null : task.id)}
+            />
+          ) : null}
           {layout.menu.length > 0 ? (
             <Button label={TASKS_LINES.more} accessibilityLabel={TASKS_LINES.moreActions + ": " + task.title} onPress={() => setMenuFor(menuOpen ? null : task.id)} />
           ) : null}
         </View>
+        {followUp !== null && offerShown(followUp, task) ? (
+          <View style={{ gap: SPACE.s }}>
+            <Text style={s.text}>{followUpLine(followUp, day)}</Text>
+            <View style={s.wrap}>
+              <Button label={FOLLOW_UP_LABELS.yes} accessibilityLabel={FOLLOW_UP_LABELS.yes + ": " + task.title} disabled={busy} onPress={() => setAside(followUpInput(followUp))} />
+              <Button variant="quiet" label={FOLLOW_UP_LABELS.no} accessibilityLabel={FOLLOW_UP_LABELS.no + ": " + task.title} onPress={() => setFollowUp(null)} />
+            </View>
+          </View>
+        ) : null}
+        {notNowFor === task.id && extra.some((action) => action.kind === "not-now") ? (
+          <NotNowPanel key={task.id} task={task} day={day} busy={busy} textStyle={s.text} mutedStyle={s.muted} inputStyle={s.input} onConfirm={setAside} onCancel={() => setNotNowFor(null)} />
+        ) : null}
         {menuOpen ? (
           <View style={s.wrap}>
             {layout.menu.map((item) => (
@@ -584,12 +690,13 @@ export function TasksView(props: {
     );
   }
 
-  const setAsideToggle = (id: ChipId) => {
-    const count = counts[id];
+  const setAsideToggle = (id: ListChip) => {
+    // T-0312 (UI-32): Coming back's count is the number of its rows, as every other chip's is.
+    const count = id === "coming-back" ? split.comingBack.length : counts[id];
     const on = id === shown;
     return (
       <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={() => setChip(on ? "all" : id)}>
-        <Text style={on ? s.toggleOn : s.toggle}>{CHIP_LABELS[id] + (count === null ? "" : " " + count)}</Text>
+        <Text style={on ? s.toggleOn : s.toggle}>{chipLabel(id) + (count === null ? "" : " " + count)}</Text>
       </Pressable>
     );
   };
@@ -627,7 +734,7 @@ export function TasksView(props: {
         <Pressable accessibilityRole="button" accessibilityState={{ expanded: filterOpen }} onPress={() => setFilterOpen(!filterOpen)}>
           <Text style={s.toggle}>{projectFilterLabel(filter, projects) + " \u25BE"}</Text>
         </Pressable>
-        <View style={s.wrap}>{SET_ASIDE_CHIPS.map(setAsideToggle)}</View>
+        <View style={s.wrap}>{[COMING_BACK_CHIP, ...SET_ASIDE_CHIPS].map(setAsideToggle)}</View>
       </View>
       {filterOpen ? (
         <View style={s.wrap}>
@@ -662,7 +769,7 @@ export function TasksView(props: {
       {answer === null && listError === null ? (
         <SkeletonRows />
       ) : sections.length === 0 ? (
-        <EmptyState title={emptyListLine(shown, suggestions)} />
+        <EmptyState title={shown === "coming-back" ? COME_BACK_LABELS.empty : emptyListLine(shown, suggestions)} />
       ) : (
         sections.map((section) => (
           <View key={section.key} style={{ gap: SPACE.xs }}>

@@ -33,6 +33,7 @@ import { createReadNoteHandler, noteFolderResolver } from "./server/notes-read";
 import { registerZakiSettings } from "./server/settings";
 import { createSetupDeps, handleRunSetup, handleSetupStatus } from "./server/setup";
 import { createMoveTaskHandler, createNextStepHandler, createRejectTaskHandler, createUndoTaskHandler } from "./server/tasks/moves";
+import { createBringBackHandler, createSetAsideHandler } from "./server/tasks/come-back";
 import { createStartTaskHandler, createWaitingHandler } from "./server/tasks/start";
 import { createInterviewHandlers } from "./server/interview/start";
 import { interviewDueRpc, interviewStartRpc } from "./shared/interview-rpc";
@@ -73,7 +74,7 @@ import { notesListRpc } from "./shared/notes-list";
 import { pagesCheckRpc, pagesCreateRpc, pagesDeleteRpc, pagesLinkedFromRpc, pagesMkdirRpc, pagesMoveRpc, pagesReadRpc, pagesRenameRpc, pagesTreeRpc } from "./shared/pages-rpc";
 import { scheduleStateRpc } from "./shared/schedule-rpc";
 import { runSetupRpc, setupStatusRpc } from "./shared/setup";
-import { tasksListRpc, tasksMoveRpc, tasksNextStepRpc, tasksRejectRpc, tasksSetProjectRpc, tasksStartRpc, tasksUndoRpc, tasksWaitingRpc } from "./shared/tasks-rpc";
+import { tasksBringBackRpc, tasksListRpc, tasksMoveRpc, tasksNextStepRpc, tasksRejectRpc, tasksSetAsideRpc, tasksSetProjectRpc, tasksStartRpc, tasksUndoRpc, tasksWaitingRpc } from "./shared/tasks-rpc";
 import { todayReadRpc } from "./shared/today-rpc";
 import { brainPageCorrectRpc } from "./shared/corrections-rpc";
 import { createCorrectPageHandler } from "./server/brain/correct";
@@ -196,6 +197,10 @@ export default function contribute(server: Pick<PluginServerContext, "registerSe
   host.handle(tasksWaitingRpc, (input, context) => readWaiting(input, context));
   // PRJ-4: give a task a project, or none (BT-4/T-0097).
   host.handle(tasksSetProjectRpc, createSetProjectHandler({ settings, resolveFolder: noteFolderResolver(setup) }));
+  // TSK-18: set a task aside until a day, and bring it back, each decided from the task file (BT-6d/T-0310).
+  const setAside = createSetAsideHandler({ settings, resolveFolder: noteFolderResolver(setup), verdict });
+  host.handle(tasksSetAsideRpc, (input, context) => setAside(input, context));
+  host.handle(tasksBringBackRpc, createBringBackHandler({ settings, resolveFolder: noteFolderResolver(setup) }));
   // PRJ-1, PRJ-2: list, create, rename, archive and unarchive projects (BT-4/T-0097).
   host.handle(projectsListRpc, createListProjectsHandler({ settings, resolveFolder: noteFolderResolver(setup) }));
   host.handle(projectsCreateRpc, createCreateProjectHandler({ settings, resolveFolder: noteFolderResolver(setup) }));

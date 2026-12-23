@@ -238,6 +238,12 @@ describe("the due date follows a meeting that moved (MTG-4)", () => {
     await put(existing(1, "Prepare the Q4 numbers"));
     expect([await suggest([draft("Prepare the Q4 numbers")], LATER), (await board())[0]?.due?.date]).toEqual([counts(0, 1, 0, 1), "2026-12-21"]);
   });
+  // BT-6d/T-0310 (TSK-17, MTG-4): a task coming back may be re-dated; due and come_back are separate keys.
+  it("suggestMeetingTasks redates a task that is coming back and keeps its come_back as it was", async () => {
+    const comeBack = { on: "2026-12-29", watch: "Northwind", set: "2026-12-20T09:00:00.000Z" };
+    await put(existing(1, "Prepare the Q4 numbers", { come_back: comeBack }));
+    expect([await suggest([], LATER), (await board())[0]?.due?.date, (await board())[0]?.come_back]).toEqual([counts(0, 0, 0, 1), "2026-12-21", comeBack]);
+  });
 });
 
 describe("a write that fails (MTG-4)", () => {

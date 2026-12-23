@@ -15,6 +15,10 @@
  * related page is read once with brain.page.read when its suggestion becomes current, and its card opens the
  * page in place through the Brain tab's own BrainPageView. Keys are held while that page is open (its "That's
  * wrong" box takes typing). The focus outline is hidden on the root only; the key handling is unchanged.
+ *
+ * BT-6d/T-0314 (UI-34): Later opens a panel. In a bit (preselected: Enter, or Later again) is the Later above, on this
+ * client only. Tomorrow, Next week or a day from the grid sets the suggestion aside with tasks.set-aside and no watch,
+ * and its Undo goes through tasks.undo. A pass leaves out suggestions coming back on her today.
  */
 import { type PluginScreenProps, useRpc } from "@getpaseo/plugin/client";
 import { brainPageReadRpc } from "../shared/brain-rpc";
@@ -22,7 +26,8 @@ import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { type RejectReason, type Task, TASK_CAPS } from "../shared/tasks";
-import { tasksListRpc, tasksMoveRpc, tasksRejectRpc, tasksStartRpc, tasksUndoRpc, type TaskWriteRefusal } from "../shared/tasks-rpc";
+import { tasksListRpc, tasksMoveRpc, tasksRejectRpc, tasksSetAsideRpc, tasksStartRpc, tasksUndoRpc, type TaskWriteRefusal } from "../shared/tasks-rpc";
+import { dayGrid, dayWords, monthWords, WEEK_HEADINGS } from "./come-back-days";
 import { LINK_FAILED_LINE, unreachableLine } from "./failure-lines";
 import {
   actionToast,
@@ -37,6 +42,11 @@ import {
   currentId,
   dueWords,
   handedNoChatLine,
+  laterDays,
+  laterDayToast,
+  laterFor,
+  type LaterPanel,
+  laterPress,
   laterUndoneLine,
   type Opened,
   openedAnswer,
@@ -47,6 +57,8 @@ import {
   quoteAttribution,
   type Reads,
   reasonChips,
+  setAsideCall,
+  setAsideLanded,
   settleRead,
   SORT_LABELS,
   type SortAction,
@@ -56,6 +68,7 @@ import {
   startReads,
   tallyLine,
   undoCall,
+  undoneToast,
   viewKeyState,
 } from "./sort-session";
 import { BrainPageView } from "./brain-page-view";
@@ -103,12 +116,15 @@ export function SortView(props: {
   const rejectTask = useRpc(tasksRejectRpc);
   const startTask = useRpc(tasksStartRpc);
   const undoTask = useRpc(tasksUndoRpc);
+  const setAside = useRpc(tasksSetAsideRpc);
   const readPage = useRpc(brainPageReadRpc);
   const readPageRef = useRef(readPage);
   readPageRef.current = readPage;
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
   const [busy, setBusy] = useState(false);
   const [choosing, setChoosing] = useState<Chooser | null>(null);
+  // T-0314: the Later panel, for the suggestion it was opened on.
+  const [laterPanel, setLaterPanel] = useState<LaterPanel | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastSeq = useRef(0);
   const alive = useRef(true);
@@ -124,7 +140,7 @@ export function SortView(props: {
       (answer) => {
         if (!alive.current) return;
         if (!answer.ok) setPhase({ kind: "refused", line: taskRefusalLine(answer) });
-        else setPhase({ kind: "ready", tasks: new Map(answer.tasks.map((task) => [task.id, task])), pass: startPass(answer.tasks) });
+        else setPhase({ kind: "ready", tasks: new Map(answer.tasks.map((task) => [task.id, task])), pass: startPass(answer.tasks, wallDate(new Date())) });
       },
       (error) => {
         if (alive.current) setPhase({ kind: "refused", line: unreachable(error) });
@@ -143,6 +159,12 @@ export function SortView(props: {
   useEffect(() => {
     if (chooser === null && choosing !== null) setChoosing(null);
   }, [chooser, choosing]);
+
+  // T-0314: the Later panel belongs to its suggestion too; once another is current it is closed.
+  const later = laterFor(laterPanel, current);
+  useEffect(() => {
+    if (later === null && laterPanel !== null) setLaterPanel(null);
+  }, [later, laterPanel]);
 
   // T-0153: a page opened from a card belongs to its suggestion; once another is current it is closed.
   const openPage = openFor(opened, current);
@@ -172,7 +194,8 @@ export function SortView(props: {
   // closing), focus goes back to the view, but only if it was inside Sort mode and has not moved out since.
   useEffect(() => {
     if (focus.current.shouldRefocus()) (viewRef.current as unknown as { focus?: () => void } | null)?.focus?.();
-  }, [current, phase.kind, chooser === null, openPage === null]);
+  // T-0314: opening or closing the Later panel also takes focus to the view, so Enter there is In a bit.
+  }, [current, phase.kind, chooser === null, openPage === null, later === null]);
 
   const styles = useMemo(
     () => ({
@@ -204,6 +227,13 @@ export function SortView(props: {
       whyNot: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: SPACE.xs },
       reason: { paddingHorizontal: SPACE.s, paddingVertical: SPACE.xs, borderWidth: 1, borderColor: c.border, borderRadius: RADIUS.l, backgroundColor: c.surface1 },
       reasonText: { color: c.foreground, fontSize: TEXT.s },
+      chipOn: { paddingHorizontal: SPACE.s, paddingVertical: SPACE.xs, borderWidth: 1, borderColor: c.foreground, borderRadius: RADIUS.l, backgroundColor: c.foreground, flexDirection: "row" as const, alignItems: "center" as const, gap: SPACE.xs },
+      chipOnText: { color: c.surface0, fontSize: TEXT.s },
+      laterPanel: { gap: SPACE.s, padding: SPACE.m, borderWidth: 1, borderColor: c.border, borderRadius: RADIUS.m },
+      weekRow: { flexDirection: "row" as const, gap: SPACE.xs },
+      gridHead: { width: 40, color: c.foregroundMuted, fontSize: TEXT.xs, textAlign: "center" as const },
+      dayCell: { width: 40, paddingVertical: SPACE.xs, borderRadius: RADIUS.s, alignItems: "center" as const },
+      monthBar: { flexDirection: "row" as const, alignItems: "center" as const, gap: SPACE.s },
       input: { padding: SPACE.xs, paddingHorizontal: SPACE.s, borderWidth: 1, borderColor: c.border, borderRadius: RADIUS.s, color: c.foreground, fontSize: TEXT.s },
     }),
     [c, look.narrow, look.styles],
@@ -236,8 +266,25 @@ export function SortView(props: {
       });
   }
 
-  function later(target: Task) {
+  /** In a bit: Later as it always was, on this client only. */
+  function inABit(target: Task) {
+    setLaterPanel(null);
     landed(target, "later", actionToast("later", target.title), { kind: "undo" });
+  }
+
+  /** UI-34: Later with a day sets the suggestion aside (TSK-18), with no watch; a refusal shows the server's sentence. */
+  function laterOn(target: Task, on: string, today: string) {
+    hold(async () => {
+      const answer = await setAside(setAsideCall(target.id, on));
+      if (!alive.current) return;
+      if (!answer.ok) {
+        showToast(refusalLine(answer), null);
+        return;
+      }
+      setLaterPanel(null);
+      updatePass((before) => setAsideLanded(before, target, on, Date.now()));
+      showToast(laterDayToast(target.title, on, today), { kind: "undo" });
+    });
   }
 
   function keep(target: Task) {
@@ -303,7 +350,7 @@ export function SortView(props: {
         return;
       }
       updatePass(applyUndo);
-      showToast(answer.sentence, null);
+      showToast(undoneToast(last, answer.sentence), null);
     });
   }
 
@@ -319,13 +366,23 @@ export function SortView(props: {
     if (task === null || busy) return;
     if (action === "hand") hand(task);
     else if (action === "keep") keep(task);
-    else if (action === "later") later(task);
-    else setChoosing({ id: task.id, note: "" });
+    else if (action === "later") {
+      // UI-34: the first Later opens the panel; a second (or Enter on the view) is In a bit.
+      if (laterPress(laterPanel, current) === "in_a_bit") inABit(task);
+      else {
+        setChoosing(null);
+        setLaterPanel({ id: task.id, month: null });
+      }
+    } else if (action === "close") setLaterPanel(null);
+    else {
+      setLaterPanel(null);
+      setChoosing({ id: task.id, note: "" });
+    }
   }
 
   function onKeyDown(event: KeyEventLike) {
     // T-0153: an opened brain page's "That's wrong" box takes typing, so no key acts while a page is open.
-    const action = keyAction(event, viewKeyState({ choosing, opened, current, busy }));
+    const action = keyAction(event, viewKeyState({ choosing, opened, current, busy, later: laterPanel }));
     if (action !== null) press(action);
   }
 
@@ -340,7 +397,7 @@ export function SortView(props: {
   const keyProps = { focusable: true, onKeyDown, onFocus: () => focus.current.focus(), onBlur: () => focus.current.blur() } as unknown as object;
 
   /** One of the four actions: its label and, on desktop and web, its key as a small key cap (UI-8). */
-  function actionButton(action: Exclude<SortKeyAction, "undo">, label: string, primary: boolean) {
+  function actionButton(action: Exclude<SortKeyAction, "undo" | "close">, label: string, primary: boolean) {
     const box = primary ? styles.actionPrimary : styles.action;
     const ink = primary ? c.surface0 : c.foreground;
     return (
@@ -359,6 +416,94 @@ export function SortView(props: {
           </View>
         ) : null}
       </Pressable>
+    );
+  }
+
+  /** UI-34: the Later panel: In a bit (preselected), Tomorrow, Next week or a day from the month grid, and Cancel. */
+  function laterChoices(target: Task, panel: LaterPanel) {
+    const today = wallDate(new Date());
+    const days = laterDays(today);
+    const chip = (label: string, onPress: () => void) => (
+      <Pressable key={label} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: busy }} disabled={busy} style={styles.reason} onPress={onPress}>
+        <Text style={styles.reasonText}>{label}</Text>
+      </Pressable>
+    );
+    const grid = panel.month !== null ? dayGrid(panel.month, today) : null;
+    return (
+      <View style={styles.laterPanel}>
+        <Text style={look.styles.sectionLabel}>{SORT_LABELS.later.toUpperCase()}</Text>
+        <View style={styles.whyNot}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={SORT_LABELS.inABit}
+            accessibilityState={{ disabled: busy }}
+            disabled={busy}
+            style={styles.chipOn}
+            onPress={() => inABit(target)}
+          >
+            <Text style={styles.chipOnText}>{SORT_LABELS.inABit}</Text>
+            {showKeys ? (
+              <View style={[styles.keyCap, { borderColor: c.surface0 }]}>
+                <Text style={[styles.keyCapText, { color: c.surface0 }]}>{SORT_LABELS.enterKey}</Text>
+              </View>
+            ) : null}
+          </Pressable>
+          {chip(SORT_LABELS.tomorrow, () => laterOn(target, days.tomorrow, today))}
+          {chip(SORT_LABELS.nextWeek, () => laterOn(target, days.nextWeek, today))}
+          {chip(SORT_LABELS.pickDay, () => setLaterPanel({ id: panel.id, month: panel.month === null ? today.slice(0, 7) : null }))}
+          <Button variant="quiet" label={SORT_LABELS.cancel} onPress={() => setLaterPanel(null)} />
+        </View>
+        {grid !== null ? (
+          <View style={{ gap: SPACE.xs }}>
+            <View style={styles.monthBar}>
+              <Button
+                variant="quiet"
+                label={"\u2039"}
+                accessibilityLabel={SORT_LABELS.prevMonth}
+                disabled={grid.prev === null}
+                onPress={() => (grid.prev !== null ? setLaterPanel({ id: panel.id, month: grid.prev }) : undefined)}
+              />
+              <Text style={styles.text}>{monthWords(grid.month)}</Text>
+              <Button
+                variant="quiet"
+                label={"\u203a"}
+                accessibilityLabel={SORT_LABELS.nextMonth}
+                disabled={grid.next === null}
+                onPress={() => (grid.next !== null ? setLaterPanel({ id: panel.id, month: grid.next }) : undefined)}
+              />
+            </View>
+            <View style={styles.weekRow}>
+              {WEEK_HEADINGS.map((heading) => (
+                <Text key={heading} style={styles.gridHead}>
+                  {heading}
+                </Text>
+              ))}
+            </View>
+            {grid.weeks.map((week, row) => (
+              <View key={grid.month + "-" + row} style={styles.weekRow}>
+                {week.map((cell, column) =>
+                  cell === null ? (
+                    <View key={column} style={styles.dayCell} />
+                  ) : (
+                    <Pressable
+                      key={cell.day}
+                      accessibilityRole="button"
+                      accessibilityLabel={dayWords(cell.day, today)}
+                      accessibilityState={{ disabled: busy || !cell.selectable }}
+                      disabled={busy || !cell.selectable}
+                      style={cell.selectable ? [styles.dayCell, { borderWidth: 1, borderColor: c.border }] : [styles.dayCell, look.styles.disabled]}
+                      onPress={() => laterOn(target, cell.day, today)}
+                    >
+                      <Text style={styles.reasonText}>{Number(cell.day.slice(8))}</Text>
+                    </Pressable>
+                  ),
+                )}
+              </View>
+            ))}
+          </View>
+        ) : null}
+        <Text style={styles.meta}>{SORT_LABELS.laterHint}</Text>
+      </View>
     );
   }
 
@@ -445,6 +590,7 @@ export function SortView(props: {
               {actionButton("not_for_me", SORT_LABELS.notForMe, false)}
             </View>
           </View>
+          {later !== null ? laterChoices(task, later) : null}
           {chooser !== null ? (
             <View style={{ gap: SPACE.s }}>
               <View style={styles.whyNot}>

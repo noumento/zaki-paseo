@@ -54,6 +54,7 @@ function read(parts: Partial<TodayRead> = {}): TodayRead {
     readyToReview: counted([]),
     suggestions: suggested(0),
     doneToday: ids(0, 200),
+    comingBack: ids(0, 300),
     asks: { status: "valid", message: null },
     taskStates: [],
     ...parts,
@@ -874,5 +875,45 @@ describe("T-0178: the corner and Today's foot say Zaki is reading or catching up
 
   it("a tool never read says Not read yet above catching up, as the status page does", () => {
     expect(words(sched(row({ lastRunAt: null, catchingUp: true })), QUIET)[0]).toEqual({ tone: "muted", words: "Not read yet" });
+  });
+});
+
+// BT-6d/T-0313 (UI-33): a row that is back says why, in backLine's words; the quiet coming-back line counts the
+// server's own list.
+describe("UI-33: what came back and what is coming back", () => {
+  it("rowView gives a back to-do row its back line and a row that is not back none at all", () => {
+    const back = rowView({ ...todo(1), back: { reason: "no_reply", watch: "Northwind" } }, "needs-you", NOW, "2026-12-06");
+    const reminder = rowView({ ...todo(2), back: { reason: "reminder", watch: null } }, "ready-to-review", NOW, "2026-12-06");
+    const plain = rowView(todo(3), "needs-you", NOW, "2026-12-06");
+    expect([back.back, reminder.back, Object.keys(plain).includes("back")]).toEqual(["Back: no reply from Northwind yet.", "Back: you asked to see this again.", false]);
+  });
+
+  it("todayView shows a back row's line in Needs you", () => {
+    const view = todayView(read({ needsYou: counted([{ ...todo(1), back: { reason: "reply", watch: "Northwind" } }]) }), NOW);
+    expect(view.sections[0].rows.map((row) => row.back)).toEqual(["Back: Northwind replied."]);
+  });
+
+  it.each<[string, number, string | undefined]>([
+    ["no line when nothing is coming back", 0, undefined],
+    ["the singular when one task is coming back", 1, "1 task is coming back later. See it under Coming back on Tasks."],
+    ["the plural with the list's length when three are", 3, "3 tasks are coming back later. See them under Coming back on Tasks."],
+  ])("todayView's coming-back line: %s", (_name, n, expected) => {
+    const view = todayView(read({ comingBack: ids(n, 300) }), NOW);
+    expect([view.comingBack, Object.keys(view).includes("comingBack")]).toEqual([expected, expected !== undefined]);
+  });
+
+  it("the coming-back line shows when every section is empty, beside the all-empty sentence", () => {
+    const view = todayView(read({ comingBack: ids(2, 300) }), NOW);
+    expect([view.sections, view.allEmpty !== null, view.comingBack]).toEqual([[], true, "2 tasks are coming back later. See them under Coming back on Tasks."]);
+  });
+
+  it("Today's view draws the back line under both kinds of row and the coming-back line once (source pin, UI-33)", () => {
+    const lines = (text: string) => "\n" + text.split("\n").map((line) => line.trim()).join("\n") + "\n";
+    const count = (text: string, block: string) => lines(text).split("\n" + block + "\n").length - 1;
+    const view = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "today-view.tsx"), "utf8");
+    const backPin = "<BackLine words={row.back} />";
+    const linePin = "{view.comingBack !== undefined ? <Text style={styles.rowSubtitle}>{view.comingBack}</Text> : null}";
+    // Matcher control: a pin is found as a whole trimmed line, and not inside a longer one.
+    expect([count("  " + backPin + "\n", backPin), count(backPin + " x\n", backPin), count(view, backPin), count(view, linePin)]).toEqual([1, 0, 2, 1]);
   });
 });

@@ -4,8 +4,11 @@
 // brief, the next step, a due date's wording, an author and a page name are returned unchanged, as plain
 // strings for Text, never as Markdown. A server refusal with its own sentence is shown exactly as sent (UI-18).
 import type { ProjectsListOutput, ProposalsListOutput } from "../shared/projects-rpc";
-import type { TaskActionRefusalReason, TaskWriteRefusal, TasksListOutput, TasksSetProjectOutput, TasksStartOutput } from "../shared/tasks-rpc";
+import type { TaskActionRefusalReason, TasksBringBackOutput, TasksSetAsideOutput, TaskWriteRefusal, TasksListOutput, TasksSetProjectOutput, TasksStartOutput } from "../shared/tasks-rpc";
 import { PAGE_NOTES_SOURCE, type RejectReason, type Task } from "../shared/tasks";
+import { shownComeBack, type WhenChoice, whenDays } from "./come-back-list";
+import { dayWords } from "./come-back-days";
+import { backLine } from "./come-back-labels";
 import { type ConnectorsList, sourceNames } from "./connectors-labels";
 import type { TodayReadOutput } from "../shared/today-rpc";
 import { shownSuggestion } from "./project-filter";
@@ -355,4 +358,92 @@ export function becameVisible(before: boolean, now: boolean): boolean {
  */
 export function sourceDisplayNames(list: ConnectorsList | null): Record<string, string> {
   return { ...sourceNames(list), [PAGE_NOTES_SOURCE]: "project page" };
+}
+
+// BT-6d/T-0312 (UI-31, UI-32): Not now, the Coming back filter, and the line at the top of a task that is back. The
+// watch is other people's text, often a source's author: it is returned unchanged inside a sentence, for plain Text.
+
+export const COME_BACK_LABELS = {
+  notNow: "Not now\u2026",
+  bringBack: "Bring back now",
+  chip: "Coming back",
+  empty: "Nothing is coming back.",
+  heading: "When should this come back?",
+  watch: "Bring it back sooner if I hear from",
+  watchBox: "Who you are waiting to hear from",
+  confirm: "Bring it back then",
+  cancel: "Cancel",
+  openReply: "Open the reply",
+  previousMonth: "Previous month",
+  nextMonth: "Next month",
+  /** UI-35 (BT-6d/T-0315). */
+  chaseUp: "Ask Zaki to draft a chase-up",
+} as const;
+
+export const WHEN_LABELS: Readonly<Record<WhenChoice, string>> = { tomorrow: "Tomorrow", "next-week": "Next week", "in-a-month": "In a month", "a-day": "Another day" };
+
+/** UI-32: the line at the top of the preview of a task that is back, for the reason comeBackOf gave. */
+export function backPreviewLine(back: { reason: "reply" | "no_reply" | "reminder"; watch: string | null }): string {
+  switch (back.reason) {
+    case "reply":
+      return back.watch === null ? "A reply came in." : back.watch + " replied.";
+    case "no_reply":
+      return back.watch === null ? "No reply yet." : "No reply from " + back.watch + " yet.";
+    case "reminder":
+      return "You asked to see this again.";
+  }
+}
+
+/** What tasks.set-aside or tasks.bring-back answered: nothing on success; a refusal's own sentence exactly as sent. */
+export function comeBackRefusalLine(answer: TasksSetAsideOutput | TasksBringBackOutput): string | null {
+  if (answer.ok) return null;
+  if ("message" in answer) return answer.message;
+  return taskRefusalLine(answer);
+}
+
+// BT-6d/T-0312 after the T-0313 and T-0314 merges (R10, R12): the days come from come-back-days.ts and a back task's
+// row line from come-back-labels.ts, so Tasks, Today and Sort say them one way. Whether a task is coming back or back
+// is shownComeBack's answer (comeBackOf on the list's day, honoured on a suggestion and a to-do task only).
+
+/** UI-32: "Back Tue 29 Dec, or sooner if Northwind replies"; the year only when it is not her today's. */
+export function comingBackLine(on: string, watch: string | null, today: string): string {
+  return "Back " + dayWords(on, today) + (watch === null ? "" : ", or sooner if " + watch + " replies");
+}
+
+/** UI-32: a row's line for a task coming back or back; none for any other task, whose row keeps its own line. */
+export function comeBackRowLine(task: Task, day: string): string | null {
+  const shown = shownComeBack(task, day);
+  if (shown === null) return null;
+  if (shown.state === "coming_back") return comingBackLine(shown.on, shown.watch, day);
+  return backLine({ reason: shown.reason, watch: task.come_back?.watch ?? null });
+}
+
+/** UI-32: the line at the top of the preview of a task coming back or back; none for any other task. */
+export function comeBackPreviewLine(task: Task, day: string): string | null {
+  const shown = shownComeBack(task, day);
+  if (shown === null) return null;
+  if (shown.state === "coming_back") return comingBackLine(shown.on, shown.watch, day) + ".";
+  return backPreviewLine({ reason: shown.reason, watch: task.come_back?.watch ?? null });
+}
+
+/** R6: after Not now, from the task the server returned: when it comes back; nothing when the answer does not say it is coming back. */
+export function setAsideNotice(task: Task, day: string): string | null {
+  const shown = shownComeBack(task, day);
+  return shown !== null && shown.state === "coming_back" ? "Set aside. " + comingBackLine(shown.on, shown.watch, day) + "." : null;
+}
+
+/** UI-31: a When chip: its name and the day it sends; Another day names the day once one is picked. */
+export function whenChipLabel(when: WhenChoice, picked: string | null, day: string): string {
+  const on = when === "a-day" ? picked : whenDays(day)[when];
+  return WHEN_LABELS[when] + (on === null ? "" : " \u00b7 " + dayWords(on, day));
+}
+
+// BT-6d/T-0316 (UI-36): the follow-up offered after Done. The watch is a source's author, other people's text: it is
+// returned unchanged inside the sentence, for plain Text.
+
+export const FOLLOW_UP_LABELS = { yes: "Yes, watch for it", no: "No, it's finished" } as const;
+
+/** UI-36: "Bring this back on Tue 29 Dec if Northwind hasn't replied, or sooner if they reply?" */
+export function followUpLine(offer: { on: string; watch: string }, day: string): string {
+  return "Bring this back on " + dayWords(offer.on, day) + " if " + offer.watch + " hasn't replied, or sooner if they reply?";
 }

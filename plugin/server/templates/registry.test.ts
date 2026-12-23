@@ -52,7 +52,7 @@ describe("template registry", () => {
       ["know-how/corrections.md", 1],
       ["wiki/more.md", 1],
       ["wiki/duplicates.md", 1],
-      [".claude/skills/compile/SKILL.md", 11],
+      [".claude/skills/compile/SKILL.md", 12],
       [".claude/skills/brain-search/SKILL.md", 4],
       ["know-how/triage-rules.md", 1],
       [".claude/skills/onboarding/SKILL.md", 3],
@@ -63,7 +63,7 @@ describe("template registry", () => {
   });
 
   it.each([
-    [".claude/skills/compile/SKILL.md", COMPILE_SKILL_BODY, 11],
+    [".claude/skills/compile/SKILL.md", COMPILE_SKILL_BODY, 12],
     [".claude/skills/brain-search/SKILL.md", BRAIN_SEARCH_SKILL_BODY, 4],
     ["know-how/corrections.md", CORRECTIONS_BODY, 1],
     ["wiki/more.md", INDEX_OVERFLOW_BODY, 1],

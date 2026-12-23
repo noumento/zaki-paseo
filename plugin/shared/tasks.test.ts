@@ -16,6 +16,9 @@ import {
   meetingLinkSchema,
   taskTypeOf,
   WORK_FOLDER,
+  comeBackOf,
+  latestComeBackDay,
+  type ComeBack,
 } from "./tasks";
 
 const FULL: Task = {
@@ -588,5 +591,159 @@ describe("TSK-16: a task's meeting link in its file", () => {
   it("meetingLinkSchema takes a link at every cap, one with no title and one with no occurrence (control)", () => {
     const links = [{ ...MEETING, event: "e".repeat(1024), title: "t".repeat(300) }, { ...MEETING, title: "" }, { ...MEETING, occurrence: null }];
     expect(links.map((link) => meetingLinkSchema.safeParse(link).success)).toEqual([true, true, true]);
+  });
+});
+
+// BT-6d/T-0310 (TSK-17, TSK-19): a task can carry a come-back day, and one shared function says whether it is back.
+const SET = "2026-12-22T10:00:00.000Z";
+const SEEN = "2026-12-24T08:00:00.000Z";
+const SECOND_NOTE = FULL.sources[1].note;
+const WAITING = { on: "2026-12-29", watch: "Northwind", set: SET };
+const REPLIED = { ...WAITING, reply: { at: SEEN, note: SECOND_NOTE } };
+const COMING: Task = { ...FULL, come_back: WAITING } as Task;
+
+describe("TSK-17: a task's come-back day in its file", () => {
+  it.each([
+    ["with a watch and no reply", WAITING],
+    ["with no watch", { ...WAITING, watch: null }],
+    ["with a watch and a reply", REPLIED],
+    ["with no watch and a reply", { ...REPLIED, watch: null }],
+  ])("parseTaskFile reads back the task serializeTask wrote %s", (_, comeBack) => {
+    const task = { ...FULL, come_back: comeBack } as Task;
+    expect(parseTaskFile(serializeTask(task))).toEqual({ ok: true, task });
+  });
+
+  it("serializeTask writes come_back after meeting, as the last frontmatter key, in the order on, watch, set, reply", () => {
+    const lines = serializeTask({ ...FULL, meeting: MEETING, come_back: REPLIED } as Task).split("\n");
+    expect(lines.slice(lines.indexOf("---", 1) - 2, lines.indexOf("---", 1) + 1)).toEqual([
+      'meeting: {"connector":"outlook","event":"AAMkAD=_evt-1","occurrence":"2026-12-22","date":"2026-12-22","title":"Budget review"}',
+      `come_back: {"on":"2026-12-29","watch":"Northwind","set":"${SET}","reply":{"at":"${SEEN}","note":"${SECOND_NOTE}"}}`,
+      "---",
+    ]);
+  });
+
+  it("a task file written before TSK-17 parses with no come_back and serializes back byte for byte", () => {
+    const before = PRE_TSK14_FILE.replace(
+      'started: "2026-12-14T11:00:00.000Z"\n',
+      'started: "2026-12-14T11:00:00.000Z"\nasked: "2026-11-28"\nmeeting: {"connector":"outlook","event":"AAMkAD=_evt-1","occurrence":"2026-12-22","date":"2026-12-22","title":"Budget review"}\n',
+    );
+    const parsed = parseTaskFile(before);
+    expect([before.includes("meeting"), parsed.ok, parsed.ok && "come_back" in parsed.task, parsed.ok && serializeTask(parsed.task) === before]).toEqual([true, true, false, true]);
+  });
+
+  it("parseTaskFile reads a come_back line in a hand-written file", () => {
+    const text = PRE_TSK14_FILE.replace('started: "2026-12-14T11:00:00.000Z"\n', 'started: "2026-12-14T11:00:00.000Z"\ncome_back: {"on":"2026-12-29","watch":null,"set":"2026-12-22T10:00:00.000Z"}\n');
+    const parsed = parseTaskFile(text);
+    expect(parsed.ok && parsed.task.come_back).toEqual({ on: "2026-12-29", watch: null, set: SET });
+  });
+
+  it.each([
+    ["a watch over 80 characters", { ...WAITING, watch: "w".repeat(81) }],
+    ["a watch with a line feed", { ...WAITING, watch: "North\nwind" }],
+    ["a watch with a carriage return", { ...WAITING, watch: "North\rwind" }],
+    ["a watch with a line separator", { ...WAITING, watch: "North\u2028wind" }],
+    ["a watch with a paragraph separator", { ...WAITING, watch: "North\u2029wind" }],
+    ["a watch that reverses the text after it", { ...WAITING, watch: "North \u202ewind" }],
+    ["a watch with a bell control", { ...WAITING, watch: "North\u0007wind" }],
+    ["an empty watch", { ...WAITING, watch: "" }],
+    ["a watch with surrounding spaces", { ...WAITING, watch: " Northwind " }],
+    ["a day that does not exist", { ...WAITING, on: "2026-02-30" }],
+    ["a day that is a time", { ...WAITING, on: "2026-12-29T00:00:00.000Z" }],
+    ["a set time that is a date", { ...WAITING, set: "2026-12-22" }],
+    ["no set time", { on: WAITING.on, watch: WAITING.watch }],
+    ["an unknown key", { ...WAITING, extra: 1 }],
+    ["a reply with an unknown key", { ...REPLIED, reply: { ...REPLIED.reply, link: "https://mail.example.test/m/1" } }],
+    ["a reply whose time is a date", { ...REPLIED, reply: { ...REPLIED.reply, at: "2026-12-24" } }],
+    ["a reply source that is not one of the task's sources", { ...REPLIED, reply: { at: SEEN, note: "sources/gmail/20261204T090000Z-0a1b2c3d/msg-9.md" } }],
+    ["a reply source given by its link", { ...REPLIED, reply: { at: SEEN, note: FULL.sources[0].link } }],
+    ["a come_back that is not an object", "2026-12-29"],
+    ["a come_back that is null", null],
+  ])("taskSchema refuses %s", (_, comeBack) => {
+    expect(taskSchema.safeParse({ ...FULL, come_back: comeBack }).success).toBe(false);
+  });
+
+  it("taskSchema takes a watch of exactly 80 characters, a watch with inner spaces and punctuation, and a reply naming each source (control)", () => {
+    const takes = [
+      { ...WAITING, watch: "w".repeat(80) },
+      { ...WAITING, watch: "Sam at Northwind (re: the invoice)" },
+      { ...REPLIED, reply: { at: SEEN, note: FULL.sources[0].note } },
+      REPLIED,
+    ];
+    expect(takes.map((comeBack) => taskSchema.safeParse({ ...FULL, come_back: comeBack }).success)).toEqual([true, true, true, true]);
+  });
+
+  it("taskSchema refuses a reply on a meeting task with no source, and takes that task waiting with no reply (control)", () => {
+    expect([
+      taskSchema.safeParse({ ...FROM_MEETING, come_back: { ...REPLIED, reply: { at: SEEN, note: MINIMAL.sources[0].note } } }).success,
+      taskSchema.safeParse({ ...FROM_MEETING, come_back: WAITING }).success,
+    ]).toEqual([false, true]);
+  });
+
+  it("taskSchema refuses, without throwing, a task whose sources are malformed and whose come_back holds a reply", () => {
+    expect(() => taskSchema.safeParse({ ...FULL, sources: "x", come_back: REPLIED })).not.toThrow();
+    expect(taskSchema.safeParse({ ...FULL, sources: "x", come_back: REPLIED }).success).toBe(false);
+  });
+
+  it("parseTaskFile refuses a file whose come_back reply names a note the task does not have", () => {
+    const text = serializeTask(COMING).replace(/\ncome_back: .*/, `\ncome_back: {"on":"2026-12-29","watch":null,"set":"${SET}","reply":{"at":"${SEEN}","note":"sources/gmail/20261204T090000Z-0a1b2c3d/msg-9.md"}}`);
+    expect([text.includes("msg-9.md"), parseTaskFile(text)]).toEqual([true, { ok: false, code: "invalid" }]);
+  });
+});
+
+describe("TSK-19: when a task is back", () => {
+  const TODAY = "2026-12-22";
+  const DAYS = [
+    ["after today", "2026-12-23"],
+    ["today", "2026-12-22"],
+    ["before today", "2026-12-21"],
+  ] as const;
+  const WATCHES = [
+    ["a watch", "Northwind"],
+    ["no watch", null],
+  ] as const;
+  /** Written out by hand from TSK-19's text, independently of the module. */
+  const expected = (day: string, watch: string | null, replied: boolean): ComeBack => {
+    if (replied) return { state: "back", reason: "reply" };
+    if (day === "after today") return { state: "coming_back", on: "2026-12-23", watch };
+    return { state: "back", reason: watch === null ? "reminder" : "no_reply" };
+  };
+  const ROWS = DAYS.flatMap(([day, on]) =>
+    WATCHES.flatMap(([watchName, watch]) =>
+      [false, true].map((replied) => [day, watchName, replied ? "a reply" : "no reply", on, watch, replied, expected(day, watch, replied)] as const),
+    ),
+  );
+
+  it("the table under test holds 12 rows: 6 back for a reply, 2 coming back, 2 with no reply yet and 2 reminders", () => {
+    const reasons = ROWS.map((row) => (row[6] === null ? "none" : row[6].state === "back" ? row[6].reason : row[6].state));
+    expect([ROWS.length, ["reply", "coming_back", "no_reply", "reminder"].map((r) => reasons.filter((x) => x === r).length)]).toEqual([12, [6, 2, 2, 2]]);
+  });
+
+  it.each(ROWS)("comeBackOf a task whose day is %s with %s and %s", (_d, _w, _r, on, watch, replied, answer) => {
+    const comeBack = replied ? { on, watch, set: SET, reply: { at: SEEN, note: SECOND_NOTE } } : { on, watch, set: SET };
+    expect(comeBackOf({ ...FULL, come_back: comeBack } as Task, TODAY)).toEqual(answer);
+  });
+
+  it("comeBackOf a task without come_back is null, whatever today is", () => {
+    expect([comeBackOf(FULL, TODAY), comeBackOf(FULL, "1999-01-01"), comeBackOf(FULL, "2099-12-31")]).toEqual([null, null, null]);
+  });
+
+  it("comeBackOf compares days across a month and a year end", () => {
+    const on = (day: string) => ({ ...FULL, come_back: { on: day, watch: null, set: SET } }) as Task;
+    expect([comeBackOf(on("2027-01-01"), "2026-12-31"), comeBackOf(on("2026-12-31"), "2027-01-01")]).toEqual([
+      { state: "coming_back", on: "2027-01-01", watch: null },
+      { state: "back", reason: "reminder" },
+    ]);
+  });
+});
+
+describe("TSK-18: the latest day a task can be set aside to", () => {
+  it.each([
+    ["2026-12-22", "2027-12-22"],
+    ["2026-12-31", "2027-12-31"],
+    ["2027-02-28", "2028-02-28"],
+    ["2028-02-29", "2029-03-01"],
+    ["2026-01-01", "2027-01-01"],
+  ])("latestComeBackDay of %s is %s", (today, latest) => {
+    expect(latestComeBackDay(today)).toBe(latest);
   });
 });

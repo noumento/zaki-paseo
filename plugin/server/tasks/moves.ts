@@ -41,8 +41,17 @@ export const ALLOWED_MOVES: readonly (readonly [TaskStatus, TaskStatus])[] = [
   ["rejected", "triage"],
 ];
 
-/** UI-7: the one status each undo starts from; both go back to Triage. To do back to Triage exists only here. */
-const UNDO_FROM: Record<UndoAction, TaskStatus> = { keep: "todo", not_for_me: "rejected" };
+/**
+ * UI-7: the one status each undo starts from; all go back to Triage. To do back to Triage exists only here. Later with
+ * a day (TSK-18, BT-6d/T-0310) is undone only from a suggestion that holds come_back, and moves nothing.
+ */
+const UNDO_FROM: Record<UndoAction, TaskStatus> = { keep: "todo", not_for_me: "rejected", later: "triage" };
+
+/** TSK-18 (BT-6d/T-0310): the task without its come-back day; any move, Start, Not for me and every undo write this. */
+export function withoutComeBack(task: Task): Task {
+  const { come_back: _comeBack, ...rest } = task;
+  return rest;
+}
 
 /** TSK-6: the statuses in which the next step can be edited. */
 const NEXT_STEP_EDITABLE: readonly TaskStatus[] = ["triage", "todo"];
@@ -68,7 +77,7 @@ const isRuleReason = (reason: RejectReason): reason is RuleReason => (RULE_REASO
 export type TaskChanged = (before: Task, after: Task) => void;
 
 /** Tells `changed`, if any; whatever it does, the change already written stands. */
-function tell(changed: TaskChanged | undefined, before: Task, after: Task): void {
+export function tell(changed: TaskChanged | undefined, before: Task, after: Task): void {
   try {
     changed?.(before, after);
   } catch {
@@ -88,7 +97,7 @@ export async function moveTask(root: string, id: TaskId, target: TaskStatus, dep
   if (!read.ok) return read;
   const from = read.task.status;
   if (!ALLOWED_MOVES.some(([f, t]) => f === from && t === target)) return refuse("move-not-allowed");
-  const moved: Task = { ...read.task, status: target, updated: deps.now().toISOString() };
+  const moved: Task = { ...withoutComeBack(read.task), status: target, updated: deps.now().toISOString() };
   // A task back in Triage carries no stale reason; a rule line already written stays in his file.
   if (from === "rejected") Object.assign(moved, { rejectReason: null, rejectNote: null });
   // UI-7: once the task has left rejected, no undo may remove that rejection's line.
@@ -141,7 +150,7 @@ export async function rejectTask(
     const appended = await appendRuleLine(root, rule, deps.rules);
     if (!appended.ok) return appended.reason === "rules-file-unusable" ? refuse("rules-file-unusable") : appended;
   }
-  const rejected: Task = { ...read.task, status: "rejected", updated: now.toISOString(), rejectReason: reason, rejectNote };
+  const rejected: Task = { ...withoutComeBack(read.task), status: "rejected", updated: now.toISOString(), rejectReason: reason, rejectNote };
   const saved = await save(root, rejected, deps);
   if (!saved.ok) return saved;
   // UI-7: the record an undo removes by.
@@ -161,7 +170,7 @@ type HandlerDeps = ReadNoteHandlerDeps & { actions?: TaskActionDeps; verdict?: V
  * chat's episode, under the task lock so lines keep the order of the moves, and never awaited: the move's answer
  * does not wait for the episode queue, and nothing it does reaches the answer.
  */
-function verdictFor(verdict: VerdictWriter | undefined, root: string): TaskChanged | undefined {
+export function verdictFor(verdict: VerdictWriter | undefined, root: string): TaskChanged | undefined {
   if (verdict === undefined) return undefined;
   return (before, after) => {
     if (before.session === null) return;
@@ -216,8 +225,9 @@ export async function undoTask(root: string, id: TaskId, action: UndoAction, dep
   if (!read.ok) return read;
   const from = read.task.status;
   if (from !== UNDO_FROM[action]) return { ok: false, reason: "undo-not-allowed", message: TASK_UNDO_REFUSALS["undo-not-allowed"] };
+  if (action === "later") return undoLater(root, read.task, deps);
   // TRU-4 (BT-5i/T-0262): a task back in Triage is not kept; a later Keep writes kept afresh.
-  const { kept: _kept, ...rest } = read.task;
+  const { kept: _kept, ...rest } = withoutComeBack(read.task);
   const back: Task = { ...rest, status: "triage", updated: deps.now().toISOString() };
   // As a rejected task moved back to Triage: no stale reason.
   if (from === "rejected") Object.assign(back, { rejectReason: null, rejectNote: null });
@@ -230,6 +240,17 @@ export async function undoTask(root: string, id: TaskId, action: UndoAction, dep
   deps.written.delete(id);
   const removed = line !== undefined && (await removeRuleLine(root, line, deps.rules));
   return removed ? { ok: true, task: back, rule: "removed", sentence: UNDO_SENTENCES.removed } : { ok: true, task: back, rule: "stays", sentence: UNDO_SENTENCES.stays };
+}
+
+/**
+ * TSK-18: undo of Later with a day removes come_back from a suggestion that holds it; the status, and kept, stay, and
+ * no verdict is told, because nothing moved.
+ */
+async function undoLater(root: string, task: Task, deps: TaskActionDeps): Promise<TasksUndoOutput> {
+  if (task.come_back === undefined) return { ok: false, reason: "undo-not-allowed", message: TASK_UNDO_REFUSALS["undo-not-allowed"] };
+  const back: Task = { ...withoutComeBack(task), updated: deps.now().toISOString() };
+  const saved = await save(root, back, deps);
+  return saved.ok ? { ok: true, task: back, rule: "none", sentence: UNDO_SENTENCES.none } : saved;
 }
 
 export function createUndoTaskHandler(deps: HandlerDeps) {

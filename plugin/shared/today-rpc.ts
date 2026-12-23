@@ -42,8 +42,20 @@ const taskRowShape = {
   due: z.iso.date().nullable(),
 };
 
-/** A to-do task due today or earlier: its inline action is Hand to Zaki. */
-export const todayTodoRowSchema = z.strictObject({ kind: z.literal("todo"), ...taskRowShape });
+/**
+ * UI-33 (BT-6d/T-0313): why a to-do task is back (TSK-19, comeBackOf's reason) and what it was waiting to hear from.
+ * The client words it; absent on a row whose task is not back.
+ */
+export const todayBackSchema = z.discriminatedUnion("reason", [
+  z.strictObject({ reason: z.literal("reply"), watch: z.string().nullable() }),
+  // comeBackOf answers no_reply only when a watch is set, and reminder only when none is.
+  z.strictObject({ reason: z.literal("no_reply"), watch: z.string() }),
+  z.strictObject({ reason: z.literal("reminder"), watch: z.null() }),
+]);
+export type TodayBack = z.output<typeof todayBackSchema>;
+
+/** A to-do task due today or earlier, or back (UI-33): its inline action is Hand to Zaki. */
+export const todayTodoRowSchema = z.strictObject({ kind: z.literal("todo"), ...taskRowShape, back: todayBackSchema.optional() });
 /**
  * An in-progress task and its chat: its action is Open chat. `agentId` is the session the task file names, and
  * only when Paseo lists that session naming this task back; otherwise null (the chat is listed under another task,
@@ -82,6 +94,8 @@ export const todayReadRpc = defineRpc({
       suggestions: suggestionsSchema,
       /** Tasks marked done on his local today. */
       doneToday: countedIds,
+      /** UI-33 (BT-6d/T-0313): suggestions and to-do tasks still coming back (TSK-19), in no section and no other count. */
+      comingBack: countedIds,
       /**
        * Whether the open asks could be read. When `status` is "unreadable", Needs you holds no ask row and
        * `message` is the fixed sentence the status page shows for the file that cannot be read.

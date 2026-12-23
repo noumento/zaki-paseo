@@ -158,6 +158,8 @@ const TASK = task("t-000000000001", "rejected", { rejectReason: "not_mine", reje
 const ownWords = (): string[] => [
   ...stringsIn([labels.STATE_WORDS, labels.ACTION_LABELS, labels.CHIP_LABELS, labels.GROUP_TITLES, labels.EDIT_LABELS, labels.PREVIEW_HEADINGS, labels.TASKS_LINES, labels.MENU_LABELS]),
   ...stringsIn([labels.REJECT_REASON_LABELS, labels.LINK_REFUSED_LINE]),
+  ...stringsIn([labels.COME_BACK_LABELS, labels.WHEN_LABELS, labels.FOLLOW_UP_LABELS]),
+  labels.followUpLine({ on: "2026-12-29", watch: "x" }, "2026-12-22"),
   ...CHIPS.map(emptyChipLine),
   ...[0, 1, 2].flatMap((n) => stringsIn(bannerParts(n))),
   ...CHIPS.flatMap((chip) => [0, 1, 2].map((n) => emptyListLine(chip, n))),
@@ -655,5 +657,135 @@ describe("sourceDisplayNames (T-0163 rt1 S1)", () => {
     const PAGE_NOTE = "sources/pages/20261203T100000Z-0a1b2c3d/q3-plan.md";
     const subject = task("t-000000000001", "todo", { sources: [{ note: PAGE_NOTE, link: "projects/fund-nine/pages/q3-plan.md", quote: "one", author: "Dot" }] });
     expect(previewModel(subject, "todo", null, null, sourceDisplayNames(null), new Date("2026-12-06T12:00:00.000Z"), () => 0).sources.map((source) => source.from)).toEqual(["Dot, project page"]);
+  });
+});
+
+// BT-6d/T-0312 (UI-31, UI-32): the words of Not now, Coming back and a task that is back, pinned by equality and swept
+// for UI-2's pipeline words with the matcher above. The watch is other people's text, fixture data here.
+describe("Not now and Coming back words (UI-31, UI-32)", () => {
+  it("COME_BACK_LABELS name the buttons, the filter and the panel", () => {
+    expect(labels.COME_BACK_LABELS).toEqual({
+      notNow: "Not now\u2026",
+      bringBack: "Bring back now",
+      chip: "Coming back",
+      empty: "Nothing is coming back.",
+      heading: "When should this come back?",
+      watch: "Bring it back sooner if I hear from",
+      watchBox: "Who you are waiting to hear from",
+      confirm: "Bring it back then",
+      cancel: "Cancel",
+      openReply: "Open the reply",
+      previousMonth: "Previous month",
+      nextMonth: "Next month",
+      chaseUp: "Ask Zaki to draft a chase-up",
+    });
+  });
+
+  it("WHEN_LABELS name each choice of when a task comes back", () => {
+    expect(labels.WHEN_LABELS).toEqual({ tomorrow: "Tomorrow", "next-week": "Next week", "in-a-month": "In a month", "a-day": "Another day" });
+  });
+
+  it.each([
+    ["a reply from the watch", { reason: "reply", watch: "Northwind" }, "Northwind replied."],
+    ["a reply with no watch", { reason: "reply", watch: null }, "A reply came in."],
+    ["no reply yet", { reason: "no_reply", watch: "Northwind" }, "No reply from Northwind yet."],
+    ["no reply with no watch", { reason: "no_reply", watch: null }, "No reply yet."],
+    ["the reminder she set", { reason: "reminder", watch: null }, "You asked to see this again."],
+  ] as const)("backPreviewLine for %s", (_arm, back, line) => {
+    expect(labels.backPreviewLine(back)).toBe(line);
+  });
+
+  it("comeBackRefusalLine shows the server's sentence as sent, a store refusal's own sentence, and nothing on success", () => {
+    expect([
+      labels.comeBackRefusalLine({ ok: false, reason: "come-back-too-soon", message: "Choose a day after today for this task to come back." }),
+      labels.comeBackRefusalLine({ ok: false, reason: "unwritable", code: "EIO" }),
+      labels.comeBackRefusalLine({ ok: false, reason: "not-a-task" }),
+      labels.comeBackRefusalLine({ ok: true, task: task("t-000000000001", "todo") }),
+    ]).toEqual([
+      "Choose a day after today for this task to come back.",
+      "Zaki could not save the task to the disk (EIO).",
+      "This task file could not be read as a task, so Zaki did not change it.",
+      null,
+    ]);
+  });
+
+  it("no word or sentence of Not now or Coming back holds a pipeline word", () => {
+    const words = [
+      ...stringsIn([labels.COME_BACK_LABELS, labels.WHEN_LABELS]),
+      ...(["reply", "no_reply", "reminder"] as const).flatMap((reason) => [labels.backPreviewLine({ reason, watch: "Northwind" }), labels.backPreviewLine({ reason, watch: null })]),
+    ];
+    expect([words.length, words.includes("Bring back now"), words.filter((text) => PIPELINE_WORD.test(text))]).toEqual([23, true, []]);
+  });
+});
+
+// BT-6d/T-0312 after the T-0313 and T-0314 merges (R10, R12): the come-back line on its days, the row line from
+// backLine, and the panel's chips with their days. Her today is 22 Dec 2026 in every row.
+describe("Coming back days and lines (UI-31, UI-32)", () => {
+  const TODAY = "2026-12-22";
+  const SET = "2026-12-21T10:00:00.000Z";
+  const REPLY_NOTE = "sources/gmail/20261227T100000Z-0a1b2c3e/northwind-reply.md";
+  const aside = (status: TaskStatus, on: string, watch: string | null, reply = false) =>
+    task("t-000000000001", status, {
+      sources: [
+        { note: NOTE, link: "https://www.notion.so/abc", quote: "one", author: "Dot" },
+        { note: REPLY_NOTE, link: "https://mail.example.com/m/1", quote: "two", author: "Northwind" },
+      ],
+      come_back: reply ? { on, watch, set: SET, reply: { at: SET, note: REPLY_NOTE } } : { on, watch, set: SET },
+    });
+
+  it.each([
+    ["with a watch", "2026-12-29", "Northwind", "Back Tue 29 Dec, or sooner if Northwind replies"],
+    ["with no watch", "2026-12-29", null, "Back Tue 29 Dec"],
+    ["in another year", "2027-01-05", "Contoso", "Back Tue 5 Jan 2027, or sooner if Contoso replies"],
+  ] as const)("comingBackLine %s", (_arm, on, watch, line) => {
+    expect(labels.comingBackLine(on, watch, TODAY)).toBe(line);
+  });
+
+  it.each([
+    ["a to-do task coming back", aside("todo", "2026-12-29", "Northwind"), "Back Tue 29 Dec, or sooner if Northwind replies"],
+    ["a suggestion coming back", aside("triage", "2026-12-30", null), "Back Wed 30 Dec"],
+    ["a task back with no reply", aside("todo", "2026-12-22", "Contoso"), "Back: no reply from Contoso yet."],
+    ["a task back as a reminder", aside("todo", "2026-12-20", null), "Back: you asked to see this again."],
+    ["a task back by a reply", aside("todo", "2026-12-31", "Northwind", true), "Back: Northwind replied."],
+    ["a task with no key", task("t-000000000001", "todo"), null],
+    ["a done task holding a key", aside("done", "2026-12-29", "Northwind"), null],
+  ] as const)("comeBackRowLine for %s", (_arm, subject, line) => {
+    expect(labels.comeBackRowLine(subject, TODAY)).toBe(line);
+  });
+
+  it.each([
+    ["a task coming back", aside("todo", "2026-12-29", "Northwind"), "Back Tue 29 Dec, or sooner if Northwind replies."],
+    ["a task back with no reply", aside("todo", "2026-12-22", "Contoso"), "No reply from Contoso yet."],
+    ["a task back by a reply", aside("todo", "2026-12-31", "Northwind", true), "Northwind replied."],
+    ["a task with no key", task("t-000000000001", "todo"), null],
+    ["an in-progress task holding a key", aside("in_progress", "2026-12-29", "Northwind"), null],
+  ] as const)("comeBackPreviewLine for %s", (_arm, subject, line) => {
+    expect(labels.comeBackPreviewLine(subject, TODAY)).toBe(line);
+  });
+
+  it.each([
+    ["the task the server set aside", aside("todo", "2026-12-29", "Northwind"), "Set aside. Back Tue 29 Dec, or sooner if Northwind replies."],
+    ["a returned task that is not coming back", aside("todo", "2026-12-22", null), null],
+  ] as const)("setAsideNotice for %s", (_arm, subject, line) => {
+    expect(labels.setAsideNotice(subject, TODAY)).toBe(line);
+  });
+
+  it.each([
+    ["Tomorrow", "tomorrow", null, "Tomorrow \u00b7 Wed 23 Dec"],
+    ["Next week", "next-week", null, "Next week \u00b7 Tue 29 Dec"],
+    ["In a month", "in-a-month", null, "In a month \u00b7 Fri 22 Jan 2027"],
+    ["Another day before a day is picked", "a-day", null, "Another day"],
+    ["Another day once one is picked", "a-day", "2027-02-14", "Another day \u00b7 Sun 14 Feb 2027"],
+  ] as const)("whenChipLabel for %s", (_arm, when, picked, label) => {
+    expect(labels.whenChipLabel(when, picked, TODAY)).toBe(label);
+  });
+
+  it("no come-back line, notice or chip holds a pipeline word", () => {
+    const subjects = [aside("todo", "2026-12-29", "Northwind"), aside("todo", "2026-12-22", "Contoso"), aside("todo", "2026-12-20", null), aside("todo", "2026-12-31", "Northwind", true)];
+    const words = [
+      ...subjects.flatMap((subject) => [labels.comeBackRowLine(subject, TODAY) ?? "", labels.comeBackPreviewLine(subject, TODAY) ?? "", labels.setAsideNotice(subject, TODAY) ?? ""]),
+      ...(["tomorrow", "next-week", "in-a-month", "a-day"] as const).map((when) => labels.whenChipLabel(when, "2027-02-14", TODAY)),
+    ].filter((text) => text !== "");
+    expect([words.length, words.includes("Back: you asked to see this again."), words.filter((text) => PIPELINE_WORD.test(text))]).toEqual([13, true, []]);
   });
 });

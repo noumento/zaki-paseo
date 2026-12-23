@@ -8,7 +8,8 @@
  * everything left was put off with Later. Only the last action can be undone, inside the undo window.
  */
 import type { BrainPageReadOutput } from "../shared/brain-rpc";
-import { REJECT_REASONS, type RejectReason, type RelatedPage, type Task } from "../shared/tasks";
+import { comeBackOf, REJECT_REASONS, type RejectReason, type RelatedPage, type Task } from "../shared/tasks";
+import { addDays, dayWords } from "./come-back-days";
 import { brainPageModel, shortLine } from "./brain-labels";
 import type { UndoAction } from "../shared/tasks-rpc";
 import { type Look, READING_WIDTH, UNDO_WINDOW_MS } from "./ui/look";
@@ -23,6 +24,8 @@ export interface LastAction {
   readonly title: string;
   /** When the action landed (ms since the epoch); the undo window runs from here. */
   readonly at: number;
+  /** UI-34: the day a Later with a day set the suggestion aside to; absent for In a bit and every other action. */
+  readonly on?: string;
 }
 
 export interface Pass {
@@ -40,9 +43,12 @@ export interface Pass {
 
 const ZERO: Tally = { hand: 0, keep: 0, later: 0, not_for_me: 0 };
 
-/** A pass over the suggestions in the list, in the server's order. */
-export function startPass(tasks: readonly Task[]): Pass {
-  const queue = tasks.filter((task) => task.status === "triage").map((task) => task.id);
+/**
+ * A pass over the suggestions in the list, in the server's order. UI-34: a suggestion coming back (TSK-19, by the one
+ * shared function) is left out until its day; one that is back is in. `today` is her local date (YYYY-MM-DD).
+ */
+export function startPass(tasks: readonly Task[], today: string): Pass {
+  const queue = tasks.filter((task) => task.status === "triage" && comeBackOf(task, today)?.state !== "coming_back").map((task) => task.id);
   return { total: queue.length, queue, later: [], tally: ZERO, last: null, seq: 0 };
 }
 
@@ -63,15 +69,17 @@ export function progressLine(pass: Pass): string {
 }
 
 /** The pass after `action` on task `id` has landed. Later moves it to the end; the others take it out. */
-export function applyAction(pass: Pass, id: string, title: string, action: SortAction, now: number): Pass {
+export function applyAction(pass: Pass, id: string, title: string, action: SortAction, now: number, on?: string): Pass {
   const rest = pass.queue.filter((queued) => queued !== id);
   const later = pass.later.filter((queued) => queued !== id);
+  // UI-34: In a bit moves it to the end; a Later with a day (on) takes it out of the pass, as the other actions do.
+  const toEnd = action === "later" && on === undefined;
   return {
     total: pass.total,
-    queue: action === "later" ? [...rest, id] : rest,
-    later: action === "later" ? [...later, id] : later,
+    queue: toEnd ? [...rest, id] : rest,
+    later: toEnd ? [...later, id] : later,
     tally: { ...pass.tally, [action]: pass.tally[action] + 1 },
-    last: { action, id, title, at: now },
+    last: on === undefined ? { action, id, title, at: now } : { action, id, title, at: now, on },
     seq: pass.seq + 1,
   };
 }
@@ -81,10 +89,60 @@ export function canUndo(pass: Pass, now: number): boolean {
   return pass.last !== null && pass.last.action !== "hand" && now - pass.last.at < UNDO_WINDOW_MS;
 }
 
-/** What tasks.undo is sent for the action; null for Later, undone on this client only, and Hand to Zaki. */
+/**
+ * What tasks.undo is sent for the action: Keep, Not for me and a Later with a day (UI-34, TSK-18); null for In a bit,
+ * undone on this client only, and Hand to Zaki.
+ */
 export function undoCall(last: LastAction): { id: string; action: UndoAction } | null {
   if (last.action === "keep" || last.action === "not_for_me") return { id: last.id, action: last.action };
+  if (last.action === "later" && last.on !== undefined) return { id: last.id, action: "later" };
   return null;
+}
+
+/** UI-34: what tasks.set-aside is sent for a Later with a day: that day and no watch (no reply-watching in sort). */
+export function setAsideCall(id: string, on: string): { id: string; on: string; watch: string | null } {
+  return { id, on, watch: null };
+}
+
+/**
+ * UI-34 (red-team r1 S1): the pass once a set-aside to `on` has landed: the suggestion leaves the pass and its undo goes
+ * to the server (undoCall), never the In a bit undo on this client.
+ */
+export function setAsideLanded(pass: Pass, target: { id: string; title: string }, on: string, now: number): Pass {
+  return applyAction(pass, target.id, target.title, "later", now, on);
+}
+
+/** UI-34: the day choices of Later, from her local today. */
+export function laterDays(today: string): { tomorrow: string; nextWeek: string } {
+  return { tomorrow: addDays(today, 1), nextWeek: addDays(today, 7) };
+}
+
+/** The Later panel: which task it was opened for, and the month its day grid shows (null while the grid is closed). */
+export interface LaterPanel {
+  readonly id: string;
+  readonly month: string | null;
+}
+
+/** The Later panel shows only while its own task is current, as the Not for me chooser does. */
+export function laterFor(panel: LaterPanel | null, current: string | null): LaterPanel | null {
+  return panel !== null && panel.id === current ? panel : null;
+}
+
+/** Later pressed (its button or l): opens the panel, or, with the panel open, takes In a bit (so Later twice is Later). */
+export function laterPress(panel: LaterPanel | null, current: string | null): "open" | "in_a_bit" {
+  return laterFor(panel, current) === null ? "open" : "in_a_bit";
+}
+
+/** UI-34: the toast after a Later with a day. */
+export function laterDayToast(title: string, on: string, today: string): string {
+  const quoted = '"' + title + '"';
+  const when = on === addDays(today, 1) ? "tomorrow" : "on " + dayWords(on, today);
+  return quoted + " comes back " + when + ".";
+}
+
+/** The toast after an undo lands: a Later's own line (the suggestion never left suggestions), else the server's sentence. */
+export function undoneToast(last: LastAction, sentence: string): string {
+  return last.action === "later" ? laterUndoneLine(last.title) : sentence;
 }
 
 /** The pass after an undo has landed: the task is current again and off the tally. */
@@ -137,6 +195,15 @@ export const SORT_LABELS = Object.freeze({
   openChat: "Open chat",
   empty: "No new suggestions to sort.",
   loading: "Reading your suggestions...",
+  // BT-6d/T-0314 (UI-34): the Later panel.
+  inABit: "In a bit",
+  tomorrow: "Tomorrow",
+  nextWeek: "Next week",
+  pickDay: "Pick a day...",
+  laterHint: "In a bit moves it to the end of this round. A day takes it out of sorting until then.",
+  enterKey: "Enter",
+  prevMonth: "Previous month",
+  nextMonth: "Next month",
 });
 
 const REASON_WORDS: Record<RejectReason, string> = {
@@ -349,12 +416,20 @@ export function openedAnswer(opened: Opened | null, current: string | null, read
  * The key filter's input exactly as Sort mode builds it from its state: the chooser and the opened page count only
  * for the current suggestion (chooserFor, openFor), and either one holds every key.
  */
-export function viewKeyState(state: { choosing: Chooser | null; opened: Opened | null; current: string | null; busy: boolean }): { choosing: boolean; busy: boolean } {
-  return keysHeld({
+export function viewKeyState(state: {
+  choosing: Chooser | null;
+  opened: Opened | null;
+  current: string | null;
+  busy: boolean;
+  /** UI-34: the Later panel; it counts only for the current suggestion (laterFor). */
+  later?: LaterPanel | null;
+}): { choosing: boolean; busy: boolean; laterOpen: boolean } {
+  const held = keysHeld({
     chooserOpen: chooserFor(state.choosing, state.current) !== null,
     pageOpen: openFor(state.opened, state.current) !== null,
     busy: state.busy,
   });
+  return { ...held, laterOpen: laterFor(state.later ?? null, state.current) !== null };
 }
 
 /** UI-19, T-0161: the brain column's narrowest (railWidth) and widest (railMax) on a wide window. */

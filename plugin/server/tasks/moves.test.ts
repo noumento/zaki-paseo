@@ -436,8 +436,9 @@ describe("UI-7: undo of Keep and Not for me", () => {
   const UNDOABLE: ReadonlyArray<string> = ["todo>keep", "rejected>not_for_me"];
   const UNDO_PAIRS = TASK_STATUSES.flatMap((from) => UNDO_ACTIONS.map((action) => [from, action] as [TaskStatus, UndoAction]));
 
-  it("the undo pair table under test holds all 10 pairs and the 2 allowed ones", () => {
-    expect([UNDO_PAIRS.length, UNDO_PAIRS.filter(([f, a]) => UNDOABLE.includes(`${f}>${a}`)).length]).toEqual([10, 2]);
+  // BT-6d/T-0310: "later" adds 5 pairs, none allowed from a file with no come_back (its own rows are under TSK-18 below).
+  it("the undo pair table under test holds all 15 pairs and the 2 allowed ones", () => {
+    expect([UNDO_PAIRS.length, UNDO_PAIRS.filter(([f, a]) => UNDOABLE.includes(`${f}>${a}`)).length]).toEqual([15, 2]);
   });
 
   it.each(UNDO_PAIRS)("undoTask from %s for %s succeeds only for an undoable pair and otherwise leaves every file byte-identical", async (from, action) => {
@@ -628,10 +629,11 @@ describe("UI-7: undo of Keep and Not for me", () => {
     expect([first.ok && first.rule, read.ok && read.task.status, retry, await fsp.readFile(rulesFile, "utf8")]).toEqual(["stays", "triage", undoRefusal, rejectedText]);
   });
 
-  it("the undo handler refuses an action outside the two at the parse and leaves every file", async () => {
+  // BT-6d/T-0310: "later" became an undo action (TSK-18); Hand to Zaki is still never undone (UI-7).
+  it("the undo handler refuses an action outside the three at the parse and leaves every file", async () => {
     await seed({ status: "todo" });
     const before = await snapshot();
-    await expect(createUndoTaskHandler(undoHandlerDeps())({ id: ID, action: "later" })).rejects.toMatchObject({ name: "ZodError" });
+    await expect(createUndoTaskHandler(undoHandlerDeps())({ id: ID, action: "start" })).rejects.toMatchObject({ name: "ZodError" });
     expect(await snapshot()).toEqual(before);
   });
 
@@ -769,5 +771,76 @@ describe("EPI-3: the move, reject and undo handlers hand each change of a starte
       ["in_progress", "done"],
       ["done", "todo"],
     ]);
+  });
+});
+
+// BT-6d/T-0310 (TSK-18): any move, Not for me and every undo removes come_back in the same write; Undo of Later with a
+// day removes it from a suggestion that holds it and moves nothing.
+describe("TSK-18: a move removes the come-back day in the same write", () => {
+  const COME_BACK = { on: "2026-12-29", watch: "Northwind", set: "2026-12-04T12:00:00.000Z" };
+  const ALLOWED_PAIRS = PAIRS.filter(([f, t]) => ALLOWED.includes(`${f}>${t}`));
+
+  it("the table under test holds the 6 allowed moves", () => {
+    expect(ALLOWED_PAIRS.length).toBe(6);
+  });
+
+  it.each(ALLOWED_PAIRS)("moveTask from %s to %s writes the task with no come_back", async (from, to) => {
+    await seed({ status: from, come_back: COME_BACK, ...(from === "rejected" ? { rejectReason: "other", rejectNote: "n" } : {}) });
+    const result = await moveTask(root, ID, to, deps);
+    const read = await readTask(root, ID);
+    expect([result.ok, result.ok && "come_back" in result.task, read.ok && read.task.status, read.ok && "come_back" in read.task]).toEqual([true, false, to, false]);
+  });
+
+  it("a refused move leaves come_back in the file (control)", async () => {
+    await seed({ status: "todo", come_back: COME_BACK });
+    const before = await snapshot();
+    expect([await moveTask(root, ID, "triage", deps), await snapshot()]).toEqual([refusal("move-not-allowed"), before]);
+  });
+
+  it("Not for me writes the task with no come_back", async () => {
+    await seed({ come_back: COME_BACK });
+    const result = await rejectTask(root, ID, "duplicate", undefined, { ...deps, written: new Map() });
+    const read = await readTask(root, ID);
+    expect([result.ok, read.ok && read.task.status, read.ok && "come_back" in read.task]).toEqual([true, "rejected", false]);
+  });
+
+  it.each([
+    ["keep", "todo"],
+    ["not_for_me", "rejected"],
+  ] as const)("undoTask of %s writes the task back in Triage with no come_back", async (action, from) => {
+    await seed({ status: from, come_back: COME_BACK, ...(from === "rejected" ? { rejectReason: "duplicate" } : {}) });
+    const result = await undoTask(root, ID, action, { ...deps, written: new Map() });
+    const read = await readTask(root, ID);
+    expect([result.ok, read.ok && read.task.status, read.ok && "come_back" in read.task]).toEqual([true, "triage", false]);
+  });
+});
+
+describe("TSK-18, UI-7: undo of Later with a day", () => {
+  const COME_BACK = { on: "2026-12-29", watch: null, set: "2026-12-04T12:00:00.000Z" };
+  const undoRefusal = { ok: false, reason: "undo-not-allowed", message: TASK_UNDO_REFUSALS["undo-not-allowed"] };
+
+  it("removes come_back from a suggestion that holds it, keeps it a suggestion and says it is back in suggestions", async () => {
+    await seed({ come_back: COME_BACK, kept: "2026-12-04T11:00:00.000Z" });
+    let told = 0;
+    const result = await undoTask(root, ID, "later", { ...deps, written: new Map() }, () => {
+      told += 1;
+    });
+    const expected = { ...BASE, updated: NOW, kept: "2026-12-04T11:00:00.000Z" };
+    expect([result, await readTask(root, ID), told, await fsp.readFile(rulesFile, "utf8")]).toEqual([
+      { ok: true, task: expected, rule: "none", sentence: UNDO_SENTENCES.none },
+      { ok: true, task: expected },
+      0,
+      TRIAGE_RULES_BODY,
+    ]);
+  });
+
+  it.each([
+    ["a suggestion with no come_back", { status: "triage" }],
+    ["a To do task holding come_back", { status: "todo", come_back: COME_BACK }],
+    ["a done task holding come_back", { status: "done", come_back: COME_BACK }],
+  ] as const)("is refused for %s and writes nothing", async (_name, extra) => {
+    await seed(extra as Partial<Task>);
+    const before = await snapshot();
+    expect([await undoTask(root, ID, "later", { ...deps, written: new Map() }), await snapshot()]).toEqual([undoRefusal, before]);
   });
 });

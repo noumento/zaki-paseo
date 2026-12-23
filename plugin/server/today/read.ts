@@ -12,8 +12,8 @@
 // reconciled, and any disagreement is one refusal rather than a wrong number on the screen.
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { type ConnectorAsk, connectorLabel, parseFullToolName, sourceIdFor } from "../../shared/connectors";
-import { isTaskId, type Task } from "../../shared/tasks";
-import { TODAY_REFUSALS, type TodayReadOutput, type TodayRead, type TodayRefusalReason, type TodaySessionRow, type TodayState, type TodayTodoRow, todayReadRpc } from "../../shared/today-rpc";
+import { type ComeBack, comeBackOf, isTaskId, type Task } from "../../shared/tasks";
+import { TODAY_REFUSALS, type TodayBack, type TodayReadOutput, type TodayRead, type TodayRefusalReason, type TodaySessionRow, type TodayState, type TodayTodoRow, todayReadRpc } from "../../shared/today-rpc";
 import { createConnectorHandlers } from "../connectors/rpc";
 import { type ConnectorsStoreDeps, nodeConnectorsDeps } from "../connectors/store";
 import type { ReadNoteHandlerDeps } from "../notes-read";
@@ -75,18 +75,41 @@ export function boundAgent(task: Task, sessions: ReadonlyMap<string, ListedAgent
 }
 
 /**
+ * UI-33 (BT-6d/T-0313): whether a suggestion or a to-do task is coming back or back, by comeBackOf (TSK-19) on the
+ * read's own today. The key counts on no other status: the status decides those (the orchestrator's ruling R3).
+ */
+function comeBackOn(task: Task, today: string): ComeBack {
+  return task.status === "triage" || task.status === "todo" ? comeBackOf(task, today) : null;
+}
+
+/**
  * A task's state: the bound listed session decides an in-progress task; a to-do task is Ready for you when its drafts
- * key passes Start's own check (TRU-4, BT-5i/T-0263), even when it is due (the orchestrator's ruling, 2026-12-15),
- * and otherwise Needs you when due.
+ * key passes Start's own check (TRU-4, BT-5i/T-0263), even when it is due or back (the orchestrator's rulings,
+ * 2026-12-15 and R2 of T-0313), Needs you when due or back (UI-33), and in no section while it is coming back.
  */
 function stateOf(task: Task, sessions: ReadonlyMap<string, ListedAgent>, today: string): TodayState | null {
-  if (task.status === "todo") return handedDrafts(task) !== null ? "ready-for-you" : isDueBy(task, today) ? "needs-you" : null;
+  if (task.status === "todo") {
+    const comeBack = comeBackOn(task, today);
+    if (comeBack?.state === "coming_back") return null;
+    return handedDrafts(task) !== null ? "ready-for-you" : comeBack?.state === "back" || isDueBy(task, today) ? "needs-you" : null;
+  }
   if (task.session === null) return null;
   const agent = boundAgent(task, sessions);
   // Not listed (archived, or gone from Paseo), or listed under another task: its chat has stopped.
   if (agent === undefined) return "ready-to-review";
   if (holdsRequest(agent)) return "needs-you";
   return isWorking(agent) ? "zaki-on-it" : "ready-to-review";
+}
+
+/**
+ * UI-33: a back row's reason with its watch. comeBackOf answers no_reply only with a watch and reminder only
+ * without one, so the last line is not reached; it is here so the type says so.
+ */
+function backOf(reason: "reply" | "no_reply" | "reminder", watch: string | null): TodayBack | undefined {
+  if (reason === "reply") return { reason, watch };
+  if (reason === "no_reply" && watch !== null) return { reason, watch };
+  if (reason === "reminder" && watch === null) return { reason, watch };
+  return undefined;
 }
 
 function sourceLabel(task: Task, switchedOn: readonly string[]): string {
@@ -139,7 +162,10 @@ export function classifyToday(inputs: TodayInputs): Classified {
     if (state === undefined || state === null) continue;
     const row = taskRow(task, inputs.switchedOn);
     if (task.status === "todo") {
-      (state === "ready-for-you" ? readyToReview : needsYou).push({ kind: "todo", ...row });
+      // UI-33: a back task's row says why it is back; a row of any other task has no back field.
+      const comeBack = comeBackOn(task, inputs.today);
+      const back = comeBack?.state === "back" ? backOf(comeBack.reason, task.come_back?.watch ?? null) : undefined;
+      (state === "ready-for-you" ? readyToReview : needsYou).push({ kind: "todo", ...row, ...(back === undefined ? {} : { back }) });
       continue;
     }
     // The chat to open: only a session bound both ways; otherwise none, so Open chat never lands in another chat.
@@ -154,7 +180,10 @@ export function classifyToday(inputs: TodayInputs): Classified {
 
   // The counts, tallied from the states and the asks, never from the rows.
   const tally = (wanted: TodayState) => [...states.values()].filter((state) => state === wanted).length;
-  const suggestions = inputs.tasks.filter((task) => task.status === "triage").map((task) => task.id);
+  // UI-33: a suggestion still coming back is out of the suggestions; the coming-back list holds it and every to-do task coming back.
+  const comingBack = inputs.tasks.filter((task) => comeBackOn(task, inputs.today)?.state === "coming_back").map((task) => task.id);
+  const triage = inputs.tasks.filter((task) => task.status === "triage" && !comingBack.includes(task.id));
+  const suggestions = triage.map((task) => task.id);
   const doneToday = inputs.tasks.filter((task) => isDoneOn(task, inputs.today, inputs.timeZone)).map((task) => task.id);
   const read: TodayRead = {
     ok: true,
@@ -162,8 +191,9 @@ export function classifyToday(inputs: TodayInputs): Classified {
     needsYou: { count: tally("needs-you") + inputs.asks.length, rows: needsYou },
     zakiOnIt: { count: tally("zaki-on-it"), rows: zakiOnIt },
     readyToReview: { count: tally("ready-to-review") + tally("ready-for-you"), rows: readyToReview },
-    suggestions: { count: inputs.tasks.filter((task) => task.status === "triage").length, ids: suggestions, sources: suggestionSources(inputs.tasks.filter((task) => task.status === "triage"), inputs.switchedOn) },
+    suggestions: { count: triage.length, ids: suggestions, sources: suggestionSources(triage, inputs.switchedOn) },
     doneToday: { count: inputs.tasks.filter((task) => isDoneOn(task, inputs.today, inputs.timeZone)).length, ids: doneToday },
+    comingBack: { count: inputs.tasks.filter((task) => comeBackOn(task, inputs.today)?.state === "coming_back").length, ids: comingBack },
     asks: inputs.asksStatus,
     taskStates: [...states].map(([id, state]) => ({ id, state })),
   };
@@ -180,10 +210,14 @@ const STATE_SECTIONS: Readonly<Record<TodayState, "needsYou" | "zakiOnIt" | "rea
 
 /**
  * UI-3: whether every count equals its list, every task row sits in the section its state names, no task is
- * in two rows, and the chip states sent are the states the rows were placed by.
+ * in two rows, and the chip states sent are the states the rows were placed by. UI-33: a task coming back is
+ * listed once and is in no section and not a suggestion.
  */
 export function reconciles(read: TodayRead, states: ReadonlyMap<string, TodayState | null>): boolean {
   if (read.suggestions.count !== read.suggestions.ids.length || read.doneToday.count !== read.doneToday.ids.length) return false;
+  if (read.comingBack.count !== read.comingBack.ids.length) return false;
+  const comingBack = new Set(read.comingBack.ids);
+  if (comingBack.size !== read.comingBack.ids.length || read.suggestions.ids.some((id) => comingBack.has(id))) return false;
   const seen = new Set<string>();
   for (const key of ["needsYou", "zakiOnIt", "readyToReview"] as const) {
     const section = read[key];
@@ -191,7 +225,7 @@ export function reconciles(read: TodayRead, states: ReadonlyMap<string, TodaySta
     for (const row of section.rows) {
       if (row.kind === "ask") continue;
       const state = states.get(row.taskId);
-      if (seen.has(row.taskId) || state === undefined || state === null || STATE_SECTIONS[state] !== key) return false;
+      if (seen.has(row.taskId) || comingBack.has(row.taskId) || state === undefined || state === null || STATE_SECTIONS[state] !== key) return false;
       // A Ready for you task is in To do, so its row is a todo row; a finished chat's is a session row.
       if (key === "readyToReview" && (row.kind === "todo") !== (state === "ready-for-you")) return false;
       seen.add(row.taskId);

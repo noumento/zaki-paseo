@@ -322,6 +322,15 @@ describe("one task per action (TSK-4)", () => {
     ]);
   });
 
+  // BT-6d/T-0310 (TSK-17): a merge into a task that is coming back keeps its come_back as it was (TSK-20 is T-0311's).
+  it("a draft naming an open task that is coming back adds its new sources and keeps come_back unchanged", async () => {
+    const comeBack = { on: "2026-12-29", watch: null, set: "2026-12-01T09:00:00.000Z" };
+    await seed(existing(OPEN, "todo", [1], { come_back: comeBack }));
+    const counts = await ingest([{ task_id: OPEN, sources: [src(4)] }]);
+    const after = (await tasksOnDisk()).find((t) => t.id === OPEN);
+    expect([counts, after?.sources.length, after?.come_back]).toEqual([{ created: 0, merged: 1, dropped: 0 }, 2, comeBack]);
+  });
+
   it.each([
     ["todo", "todo"],
     ["in_progress", "in_progress"],
@@ -426,6 +435,99 @@ describe("one task per action (TSK-4)", () => {
     const before = await fileOf(OPEN);
     const counts = await ingest([{ task_id: OPEN, sources: [src(13)] }]);
     expect([counts, await fileOf(OPEN)]).toEqual([{ created: 0, merged: 0, dropped: 1 }, before]);
+  });
+});
+
+// BT-6d/T-0311 (TSK-20): a merge that adds a new source to a task waiting on a watch, with no reply yet, records the
+// reply with the first new source. Orchestrator's ruling R1: whether the day has passed does not matter, so these
+// fixtures use a day after NOW and one before it. The sources the drafts send disagree with the task's own.
+describe("TSK-20: a reply brings a waiting task back", () => {
+  const WAITING = "t-0000000000dd";
+  const SET = "2026-12-01T09:00:00.000Z";
+  const waitingOn = (on = "2026-12-29") => ({ on, watch: "Northwind", set: SET });
+  const withAuthor = (n: number) => ({ ...src(n), author: "Sam Example" });
+  const taskOf = async (id: string) => (await tasksOnDisk()).find((t) => t.id === id);
+
+  it.each([
+    ["triage, day still ahead", "triage", "2026-12-29"],
+    ["todo, day still ahead", "todo", "2026-12-29"],
+    ["todo, day already passed (R1)", "todo", "2026-12-02"],
+  ] as const)("a task_id merge into a waiting task in %s records the reply with the first new source and changes nothing else", async (_name, status, on) => {
+    const before = existing(WAITING, status, [1], { come_back: waitingOn(on) });
+    await seed(before);
+    const counts = await ingest([{ task_id: WAITING, sources: [src(1, "Again."), src(4), src(5)] }]);
+    expect([counts, await taskOf(WAITING)]).toEqual([
+      { created: 0, merged: 1, dropped: 0 },
+      {
+        ...before,
+        updated: NOW.toISOString(),
+        sources: [withAuthor(1), withAuthor(4), withAuthor(5)],
+        come_back: { ...waitingOn(on), reply: { at: NOW.toISOString(), note: note(4) } },
+      },
+    ]);
+  });
+
+  it("a merge into a waiting task that adds no new source records nothing and leaves the file unchanged", async () => {
+    await seed(existing(WAITING, "todo", [1], { come_back: waitingOn() }));
+    const before = await fileOf(WAITING);
+    const counts = await ingest([{ task_id: WAITING, sources: [src(1, "Same note again.")] }]);
+    expect([counts, await fileOf(WAITING)]).toEqual([{ created: 0, merged: 0, dropped: 1 }, before]);
+  });
+
+  it("a merge into a task coming back with no watch takes the new source, keeps its day and records no reply", async () => {
+    const comeBack = { on: "2026-12-29", watch: null, set: SET };
+    await seed(existing(WAITING, "todo", [1], { come_back: comeBack }));
+    const counts = await ingest([{ task_id: WAITING, sources: [src(4)] }]);
+    const after = await taskOf(WAITING);
+    expect([counts, after?.sources.map((s) => s.note), after?.come_back]).toEqual([{ created: 0, merged: 1, dropped: 0 }, [note(1), note(4)], comeBack]);
+  });
+
+  it("a merge into a task that already holds a reply keeps the first reply", async () => {
+    const first = { ...waitingOn(), reply: { at: EARLIER, note: note(2) } };
+    await seed(existing(WAITING, "todo", [1, 2], { come_back: first }));
+    const counts = await ingest([{ task_id: WAITING, sources: [src(4)] }]);
+    const after = await taskOf(WAITING);
+    expect([counts, after?.sources.map((s) => s.note), after?.come_back]).toEqual([{ created: 0, merged: 1, dropped: 0 }, [note(1), note(2), note(4)], first]);
+  });
+
+  it("a merge into a task with no come_back adds no come_back", async () => {
+    await seed(existing(WAITING, "todo", [1]));
+    const counts = await ingest([{ task_id: WAITING, sources: [src(4)] }]);
+    const after = await taskOf(WAITING);
+    expect([counts, after?.sources.map((s) => s.note), after?.come_back]).toEqual([{ created: 0, merged: 1, dropped: 0 }, [note(1), note(4)], undefined]);
+  });
+
+  // Ruling R6: a done task cannot hold come_back (setting aside from Done writes To do, and every move removes the
+  // key), so this row uses a done task without it, as the TSK-4 row does; the reply rule never reopens a task.
+  it("a draft naming a done task is still dropped and the task file is unchanged", async () => {
+    await seed(existing(WAITING, "done", [1]));
+    const before = await fileOf(WAITING);
+    const counts = await ingest([{ task_id: WAITING, sources: [src(4)] }]);
+    expect([counts, await fileOf(WAITING)]).toEqual([{ created: 0, merged: 0, dropped: 1 }, before]);
+  });
+
+  it.each([
+    ["a link", [{ ...src(4), link: link(1) }, src(5)]],
+    ["a note", [{ ...src(1), link: link(9) }, src(4), src(5)]],
+  ])("a new draft sharing %s with a waiting task merges into it and records the reply with the first new source", async (_name, sources) => {
+    await seed(existing(WAITING, "todo", [1], { come_back: waitingOn() }));
+    const counts = await ingest([draft(4, { sources })]);
+    const after = await taskOf(WAITING);
+    expect([counts, after?.status, after?.title, after?.brief, after?.nextStep, after?.come_back]).toEqual([
+      { created: 0, merged: 1, dropped: 0 },
+      "todo",
+      `Existing ${WAITING}`,
+      `Existing brief ${WAITING}.`,
+      `Existing next ${WAITING}.`,
+      { ...waitingOn(), reply: { at: NOW.toISOString(), note: note(4) } },
+    ]);
+  });
+
+  it("the reply is the first new source the 10-source cap keeps", async () => {
+    await seed(existing(WAITING, "todo", [1, 2, 3, 5, 6, 7, 8, 9, 10], { come_back: waitingOn() }));
+    const counts = await ingest([{ task_id: WAITING, sources: [src(2, "Held."), src(11), src(12)] }]);
+    const after = await taskOf(WAITING);
+    expect([counts, after?.sources.length, after?.come_back?.reply]).toEqual([{ created: 0, merged: 1, dropped: 0 }, 10, { at: NOW.toISOString(), note: note(11) }]);
   });
 });
 

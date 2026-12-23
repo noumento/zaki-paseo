@@ -84,6 +84,7 @@ function todayAnswer(over: {
     readyToReview: { count: readyToReview.length, rows: readyToReview },
     suggestions: { count: 0, ids: [], sources: [] },
     doneToday: { count: 0, ids: [] },
+    comingBack: { count: 0, ids: [] },
     asks: { status: "valid", message: null },
     taskStates: over.states ?? [],
   });

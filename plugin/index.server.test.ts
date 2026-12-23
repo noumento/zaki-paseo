@@ -823,6 +823,37 @@ describe("the registered task change RPCs", () => {
     const listed = (await call("tasks.list", {})) as { tasks: { project: string | null }[] };
     expect([result.ok, listed.tasks.map((t) => t.project)]).toEqual([true, ["general"]]);
   });
+
+  // BT-6d/T-0310 (TSK-18): set-aside and bring-back dispatched through the entry (names pinned in server/settings.test.ts).
+  // No row here depends on the real clock: a day in 2000 is before every today, and the bring-back task is seeded set aside.
+  it("tasks.set-aside refuses a day before today through the entry and leaves the task as it was", async () => {
+    await setUpWithTask();
+    const result = await call("tasks.set-aside", { id: TASK.id, on: "2000-01-03", watch: null });
+    const listed = (await call("tasks.list", {})) as { tasks: Record<string, unknown>[] };
+    expect([result, listed.tasks.map((t) => "come_back" in t)]).toEqual([
+      { ok: false, reason: "come-back-too-soon", message: "Choose a day after today for this task to come back." },
+      [false],
+    ]);
+  });
+
+  it("tasks.bring-back removes the come-back day of a task set aside through the entry, and is refused once it has none", async () => {
+    const zaki = await setUpWithTask();
+    expect(await writeTask(zaki, { ...TASK, sources: [...TASK.sources], related: [], come_back: { on: "2000-01-03", watch: "Northwind", set: TASK.created } })).toEqual({ ok: true });
+    const back = await call("tasks.bring-back", { id: TASK.id });
+    const again = await call("tasks.bring-back", { id: TASK.id });
+    const listed = (await call("tasks.list", {})) as { tasks: Record<string, unknown>[] };
+    expect([back.ok, again.reason, listed.tasks.map((t) => [t.status, "come_back" in t])]).toEqual([true, "bring-back-not-allowed", [["triage", false]]]);
+  });
+
+  it.each([["tasks.set-aside"], ["tasks.bring-back"]])("%s refuses an input carrying a status through the entry", async (name) => {
+    await setUpWithTask();
+    await expect(call(name, { id: TASK.id, on: "2000-01-03", watch: null, status: "todo" })).rejects.toMatchObject({ name: "ZodError" });
+  });
+
+  it("tasks.undo takes later through the entry and refuses it for a task that is not set aside", async () => {
+    await setUpWithTask();
+    expect(await call("tasks.undo", { id: TASK.id, action: "later" })).toEqual({ ok: false, reason: "undo-not-allowed", message: "This can no longer be undone, because the task has moved since." });
+  });
 });
 
 // UI-24 (BT-5c/T-0151): brain.folder.open through the entry, against a folder setup wrote (its name is pinned
